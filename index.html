@@ -1574,7 +1574,7 @@ var RENDER = (function () {
   "use strict";
   const TAU = Math.PI * 2, clamp = RAILS.clamp, HAZ = SIM.HAZ;
   const RAIL = [["#F4E4FF", "#A43BFF"], ["#FFE4E4", "#FF2238"], ["#FFF1DF", "#FF8412"]];
-  const BODY = ["#FFE11A", "#22F06A", "#3A9DFF"], PALE = ["#FFFBD0", "#D6FFE4", "#DCEEFF"];
+  const BODY = ["#FFE11A", "#22F06A", "#3A9DFF"];
   const RM = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
   const DISP = 'ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif', MONO = "ui-monospace,SFMono-Regular,Menlo,Consolas,monospace";
   let cv, ctx, W = 1, H = 1, dpr = 1, quality = 1, sky = null, skyKey = "", sprites = null;
@@ -1647,10 +1647,10 @@ var RENDER = (function () {
   }
 
   /* ---------------- particles (pooled) ---------------- */
-  const NP = 420, part = []; let pi = 0;
-  for (let i = 0; i < NP; i++) part.push({ on: false });
+  const NPART = 420, part = []; let pi = 0;
+  for (let i = 0; i < NPART; i++) part.push({ on: false });
   function puff(x, y, o) {
-    const p = part[pi = (pi + 1) % NP]; p.on = true; p.x = x; p.y = y; p.vx = o.vx || 0; p.vy = o.vy || 0; p.g = o.g || 0; p.t = 0; p.life = o.life || 0.5; p.sz = o.sz || 10; p.col = o.col; p.k = o.k || "dot"; p.drag = o.drag || 0; p.a = Math.random() * TAU; p.va = o.va || 0;
+    const p = part[pi = (pi + 1) % NPART]; p.on = true; p.x = x; p.y = y; p.vx = o.vx || 0; p.vy = o.vy || 0; p.g = o.g || 0; p.t = 0; p.life = o.life || 0.5; p.sz = o.sz || 10; p.col = o.col; p.k = o.k || "dot"; p.drag = o.drag || 0; p.a = Math.random() * TAU; p.va = o.va || 0;
   }
   function burst(x, y, n, col, sp, o) { o = o || {}; if (RM) n = Math.ceil(n / 3); for (let i = 0; i < n; i++) { const a = Math.random() * TAU, v = sp * (0.3 + 0.7 * Math.random()); puff(x, y, { vx: Math.cos(a) * v + (o.vx || 0), vy: Math.sin(a) * v + (o.vy || 0), g: o.g === undefined ? 500 : o.g, life: (o.life || 0.6) * (0.6 + 0.6 * Math.random()), sz: (o.sz || 13) * (0.6 + 0.8 * Math.random()), col: Array.isArray(col) ? col[i % col.length] : col, k: o.k, drag: o.drag || 1.5, va: (Math.random() - 0.5) * 16 }); } }
   function ring(x, y, col, R) { puff(x, y, { k: "ring", col: col, life: 0.5, sz: R || 90 }); }
@@ -1831,73 +1831,765 @@ var RENDER = (function () {
   }
 
   /* ---------------- the stickman ----------------
-     a pose is hip, neck, hands and feet (x forward, y up from the feet); elbows and knees bend to fit. The pose on
-     screen always eases towards the one wanted, so everything blends. */
-  /*           hip      neck     hand a   hand b   foot a   foot b  */
-  const POSE = {
-    stand: [-2, 25, 2, 45, -17, 34, 18, 36, -10, 0, 11, 0], low: [-8, 17, 5, 34, -24, 33, 24, 38, -15, 0, 15, 0], fast: [-12, 15, 10, 27, -30, 22, -20, 14, -18, 0, 14, 0],
-    crouch: [-8, 12, 6, 26, -22, 14, -8, 10, -13, 0, 13, 0], air: [-3, 27, 2, 46, -23, 56, 25, 58, -13, 8, 13, 3], reach: [-4, 24, 3, 43, -26, 46, 26, 46, -13, -2, 13, -2], tuck: [-8, 24, 6, 38, 14, 22, 12, 18, 12, 14, 6, 11],
-    win: [0, 27, 0, 47, -20, 68, 20, 68, -11, 0, 11, 0], lose: [-4, 22, 6, 37, 8, 8, 12, 8, -9, 0, 9, 0], hang: [0, 18, 0, 38, -3, 64, 4, 64, -6, -6, 5, -9], ball: [-5, 25, 4, 36, 10, 24, 11, 20, 10, 19, 6, 17]
+     The body is shkr's (hiyroscript/shkr, js/render.js, "the stickman"): one flat figure in the racer's colour, no glow.
+     The poses and motions are Lori's own. The animation is view-only: it reads SIM state and the frame time, keeps its own state per racer in V and never writes
+     to a racer, so physics, hitboxes and scoring stay as they are. Pose space is shkr's: x forward, y up, origin at the
+     feet on the rail, U world units to the unit. Times are seconds, rates 1/s. Every tunable is in ANIM. */
+  const U = 38;      /* world units per pose unit: standing, a racer is ~71 tall, under the overhead bar at 78. Size the body here only */
+  const HB = 28;     /* the hitbox centre above the feet (world units): SIM's flip turns the body about it */
+  const ANIM = {
+    /* A state change keeps the offset between the drawn pose and the new target, which then decays at a rate (1/s;
+       settled after ~3/rate s), so steady motion is drawn exactly and never lags. land: the touch-down hits in ~.03 s */
+    blend: { grind: 24, land: 80, duck: 30, air: 22, flip: 28, trickIn: 34, trickOut: 20, ball: 34, hang: 28, sail: 16, drift: 12, finish: 8 },
+    lead: { hip: 1.3, neck: 1, head: .75, feet: 1.15 },  /* rate multipliers: hips lead, the chest follows, the head arrives last */
+    hands: { spring: 1.5, damp: .55, cap: 34 },          /* hand offsets settle as springs (w = rate * spring, rate at most cap): arms overshoot and arrive last */
+    head: { kick: 1, hz: 5, damp: .5, max: .06 },        /* head lag per unit of change in upward speed */
+    hip: { hz: 3.2, damp: .45, max: .16, gain: .03, lo: -1.5, hi: 4 },   /* suspension on the rail: sink per g of extra load, so crests lift and dips press */
+    lean: 18, side: 18,       /* a landing's leftover tilt, and a change of side off the rail, ease out at these rates */
+    up: 450,                  /* upward speed (world units/s) that counts as 1 */
+    /* grinding: speed (r.v / vmax) blends idle, cruise and fast; balance sway (hip, counter-swaying chest, seesawing
+       hands) shrinks by calm at full speed as a fine rail tremble comes in; phase: per racer */
+    grind: { vmax: 1050, idle: .1, cruise: .4, fast: .85, sway: .02, swayHz: 1.7, chest: .6, hand: .06, handHz: 1.3, calm: .7, tremble: .006, trembleHz: 17, phase: 2.1 },
+    slope: { w: .7, full: .55 },                          /* up to 70% uphill / downhill, full at this sin(heading) * side */
+    inv: { w: .6, from: .1, span: .45, fast: .55, fastSpan: .3, hip: .08 },   /* upside down (cos(heading) * side below from); at speed fast is held and the hip pulled down */
+    lit: { curl: .12, open: .1, settle: .22, tremble: .02, hz: 14, riseHz: 3, riseDamp: .4 },
+    duck: { far: 260, near: 160, after: 130 },            /* overhead bars: from far, followed at blend.duck so it is fully down by ~130, held after it */
+    edge: { t: .3, w: .8, arms: .12 },                    /* the last .3 s of a piece: sinking to spring */
+    land: { hit: .03, hold: .04, hands: .04, min: .35, perAir: .5, squash: -.12 },
+    stumble: { t: .5, turns: 1.5, catch: .2, arm: .52, ph1: 1.19, ph2: -.89 },
+    jolt: { t: .18, hit: .05, back: .15, fling: .22 },    /* a hazard: chest thrown back, arms flung */
+    jump: { crouch: .6, launch: .3, dip: .035, out: .08, swing: .8, ext: .16 },   /* take-off: how far into the crouch (a launch with no jump: less), the dip in and out, the arms' backswing, the extension */
+    flip: { from: 1.5, to: 5, knees: .06, open: .04, centre: .74, kick: .08, out: .26 },   /* tuck by |rotV|, centred on the hitbox; let go: kick out */
+    reach: .28,                                           /* the last .28 s in the air: reaching for the rail */
+    apex: { band: .3, pedal: .08, lift: .07 },            /* one slow pedal while |up| < band */
+    ball: { r: .39, lift: .35 },                          /* the ball's radius; off the rail it sits on the hitbox centre */
+    air: { stretch: .09 },                                /* stretched along the climb and the drop */
+    trick: { wind: .07, snap: .14, hold: .46, early: .2, late: .1 },   /* r.poseT: wind-up, snap, hold, then let go (blend.trickOut); early: air left to let go */
+    superman: { flutter: .05, hz: 5, bob: .03, bobHz: 2.5 },
+    star: { over: .08, settle: .06, pulse: .03, hz: 6 },
+    cannonball: { turns: 2, pop: .85 },
+    bolt: { jabs: 2, jab: .12 },
+    heli: { turns: 2, lag: .7, tilt: .3 },
+    moon: { hz: 2.5, dip: .025 },
+    guitar: { strums: 3, down: .25, thrash: .05, kick: .3 },
+    wave: { amp: .12, hz: 3, chin: .03 },
+    sling: { pull: .28, tremble: .006, tight: .03, hz: 19 },
+    whip: { hit: .08, t: .34 },
+    go: { hit: .1, t: .45, cruise: .8 },                  /* the start: a hard push, then cruise eased back to the grind */
+    cannon: { spin: 1.8, str: .12 },
+    /* the balloon: hands where its string ends, the body a pendulum kicked back as it lifts off, the legs on their own spring */
+    hang: { y: 1.74, hz: 1.25, damp: .22, kick: 2, trail: -.05, legHz: 2.6, legTrail: -.18 },
+    swan: { startle: .08, t: .16, flap: .03, flapHz: 2, under: .34, underT: .14 },  /* the balloon pops: limbs flung out, a swan dive, the legs swung under for the rail (SIM's dive lasts .5 s) */
+    sail: { breathe: .04, breatheHz: 1.6, bank: .05, bankHz: .9, kick: .04, kickHz: 2.4 },   /* a wind stream: arms spread to catch it */
+    drift: { hz: .75, reach: .14, lift: .12, kick: .06, bob: .025 },   /* low gravity: a slow-motion breaststroke */
+    comet: { hz: 1.1, hip: .06, arms: .25 },
+    flail: { hz: 4, hand: .08 },
+    spawn: { t: .35, mid: .45 },
+    count: { wait: .4, sink: 1.6, stagger: .22, depth: [1, .9, .96], breathe: .015, breatheHz: .6, shift: .03, shiftHz: .38 },
+    /* 1st: a jump cycle (crouch, push, airborne between off and on, land); 2nd: a wave; 3rd: hands on knees */
+    finish: { hz: 1.4, push: .14, top: .3, down: .82, off: .26, on: .86, hop: .35, pump: .14, wave: .1, waveHz: 1.6, nod: .02, nodHz: 1.1,
+      shift: .03, shiftHz: .45, breath: .03, breathHz: 1.2, shakeEvery: 2, shakeT: .6, shake: .03, shakeHz: 4.5 },
+    lock: { lift: .06, fade: 30, settle: .04 }            /* feet on the rail: half the line's width up, eased to flat near a piece's ends */
   };
-  const STYLE = [
-    function () { return [-12, 30, 12, 33, 38, 38, 36, 29, -38, 30, -36, 23]; },
-    function (t) { const k = 1 + 0.06 * Math.sin(t * 30); return [0, 27, 0, 46, -30 * k, 66, 30 * k, 66, -26 * k, 2, 26 * k, 2]; },
-    function () { return POSE.ball; },
-    function (t) { const k = Math.min(1, t * 5); return [-3, 24, -10 + 4 * k, 43, 32 * k, 70, -34 * k, 22, -24, 8, 16, 2]; },
-    function (t) { const c = Math.cos(t * 26); return [0, 28, 0, 47, -40 * c, 46, 40 * c, 46, -32 * c, 6, 32 * c, 6]; },
-    function (t) { const s = Math.sin(t * 15); return [-6, 25, -10, 45, -26, 30 + 4 * s, 2, 58, -2 + 18 * s, 2 + 7 * Math.max(0, s), -2 - 18 * s, 2 + 7 * Math.max(0, -s)]; },
-    function (t) { const s = Math.sin(t * 34); return [-6, 24, -9, 43, 4 + 5 * s, 25 + 5 * s, 26, 36, -18, 8, 18, 12]; },
-    function (t) { const s = Math.sin(t * 18); return [0, 27, 0, 47, 20 + 9 * s, 64, -15, 25, -8, 3, 7, 5]; }
+
+  /* channels: hip, neck, head, foot 1, foot 2, hand 1, hand 2, then rotation, knee side, elbow side, ball, stretch */
+  const NP = 19, HIP = 0, NECK = 2, HEAD = 4, F1 = 6, F2 = 8, H1 = 10, H2 = 12, ROT = 14, KD = 15, ED = 16, BALL = 17, STR = 18;
+  function pose(a, ball) { const p = new Float64Array(NP); p.set(a); p[KD] = 1; p[ED] = -1; p[BALL] = ball || 0; return p; }
+  /*                  hip           neck          head          foot 1        foot 2        hand 1        hand 2        rot */
+  const POSE = {
+    coil:      pose([-.12, .52, .195, .97, .31, 1.17, .2, .05, -.22, .05, -.3, .78, -.36, .86, 0]),          /* loaded: chest over the knees, arms swept back */
+    uncoil:    pose([0, .9, -.077, 1.445, -.11, 1.67, .06, .04, -.16, .12, .32, 1.82, -.42, 1.2, 0]),       /* sprung: long, one fist punched up, legs trailing */
+    climb:     pose([0, .9, .06, 1.447, .1, 1.674, .22, .38, -.2, .12, .5, 1.6, -.3, 1.05, -.04]),         /* rising: front knee driven up, arms pumping */
+    crest:     pose([0, .92, 0, 1.47, .03, 1.698, .3, .2, -.28, .16, .55, 1.46, -.52, 1.38, 0]),           /* the top: a calm split, arms out level */
+    descend:   pose([0, .9, -.02, 1.45, 0, 1.679, .1, .1, -.04, .06, .46, 1.62, -.48, 1.5, .04]),         /* dropping: legs together reaching down, arms out */
+    grab:      pose([-.02, .95, .168, 1.467, .29, 1.66, .3, .78, .24, .72, .36, .98, .3, 1.04, 0]),        /* flipping: knees to the chest, hands on the shins */
+    curl:      pose([-.08, .3, .12, .47, .2, .52, .15, .16, .08, .12, .2, .28, .14, .24, 0], 1),           /* the ball */
+    sail:      pose([0, .9, -.09, 1.443, -.1, 1.673, .24, .26, .1, .2, .3, 1.82, -.52, 1.62, .14]),        /* in a wind stream: sat back, arms a wide V to catch it */
+    drift:     pose([0, .92, .275, 1.396, .42, 1.575, -.2, .24, -.36, .3, .55, 1.37, .5, 1.3, 0]),        /* low gravity: leant into a swim, legs trailing */
+    swan:      pose([-.3, .78, .24, .88, .46, .95, -1.14, .66, -1.12, .58, .02, 1.3, -.08, 1.22, 0]),      /* diving along the flight, arched, arms back as wings */
+    idle:      pose([-0.02, 0.84, 0.01, 1.39, 0.03, 1.62, 0.18, 0.06, -0.20, 0.06, 0.21, 0.81, -0.19, 0.80, 0]),
+    ready:     pose([-0.28, 0.50, 0.18, 0.80, 0.33, 0.97, 0.18, 0.06, -0.14, 0.06, 0.34, 0.31, -0.38, 0.97, 0]),
+    cruise:    pose([-0.14, 0.70, 0.05, 1.22, 0.09, 1.44, 0.24, 0.06, -0.16, 0.06, 0.53, 0.96, -0.49, 0.96, 0]),
+    fast:      pose([-0.26, 0.56, 0.15, 0.92, 0.28, 1.11, 0.22, 0.06, -0.14, 0.06, 0.57, 0.65, -0.46, 0.99, 0]),
+    lit:       pose([-0.30, 0.48, 0.20, 0.72, 0.37, 0.87, 0.22, 0.06, -0.14, 0.06, -0.42, 0.76, -0.39, 0.92, 0]),
+    uphill:    pose([-0.06, 0.68, 0.25, 1.13, 0.34, 1.35, 0.24, 0.06, -0.16, 0.06, 0.72, 0.85, -0.16, 0.67, 0]),
+    downhill:  pose([-0.28, 0.56, -0.07, 1.07, 0.00, 1.29, 0.26, 0.06, -0.10, 0.06, 0.46, 1.20, -0.64, 1.14, 0]),
+    inverted:  pose([-0.16, 0.64, 0.00, 1.17, 0.04, 1.39, 0.24, 0.06, -0.14, 0.06, 0.49, 1.41, -0.55, 1.31, 0]),
+    duck:      pose([-0.34, 0.40, 0.20, 0.52, 0.41, 0.60, 0.20, 0.06, -0.12, 0.06, 0.64, 0.31, -0.44, 0.55, 0]),
+    land:      pose([-0.32, 0.40, 0.13, 0.72, 0.26, 0.91, 0.20, 0.06, -0.14, 0.06, 0.62, 0.79, -0.46, 0.89, 0]),
+    stumble:   pose([0.00, 0.66, 0.41, 1.02, 0.54, 1.21, 0.26, 0.06, -0.36, 0.40, 0.89, 1.19, -0.08, 1.35, 0]),
+    reach:     pose([-0.06, 0.90, 0.02, 1.44, 0.07, 1.67, 0.28, 0.12, -0.12, 0.08, 0.57, 1.53, -0.55, 1.51, 0]),
+    superman:  pose([-0.20, 0.80, 0.34, 0.88, 0.55, 0.99, -1.04, 0.72, -0.98, 0.88, 0.88, 0.93, 0.83, 0.73, 0]),
+    star:      pose([0.00, 0.88, 0.00, 1.43, 0.00, 1.66, 0.60, 0.25, -0.60, 0.25, 0.47, 1.74, -0.47, 1.74, 0]),
+    bolt:      pose([-0.04, 0.88, -0.20, 1.41, -0.23, 1.63, 0.36, 0.20, -0.30, 0.06, 0.23, 1.77, -0.61, 1.19, 0]),
+    heli:      pose([0.00, 0.86, 0.00, 1.41, 0.00, 1.64, 0.53, 0.17, -0.53, 0.17, 0.59, 1.36, -0.59, 1.36, 0]),
+    moonA:     pose([-0.04, 0.80, -0.16, 1.34, -0.14, 1.57, 0.26, 0.04, -0.30, 0.16, 0.15, 1.58, -0.51, 0.88, 0]),
+    moonB:     pose([-0.04, 0.80, -0.16, 1.34, -0.14, 1.57, -0.24, 0.04, 0.18, 0.16, 0.15, 1.58, -0.35, 0.78, 0]),
+    guitarA:   pose([-0.02, 0.84, -0.21, 1.36, -0.23, 1.59, 0.46, 0.30, -0.26, 0.06, 0.31, 1.40, -0.03, 1.00, 0]),
+    guitarB:   pose([-0.02, 0.80, -0.07, 1.35, 0.04, 1.55, 0.40, 0.20, -0.28, 0.06, 0.43, 1.33, 0.03, 0.83, 0]),
+    wave:      pose([0.00, 0.90, -0.02, 1.45, -0.04, 1.68, 0.06, 0.06, -0.08, 0.04, 0.22, 1.89, -0.16, 1.03, 0]),
+    sling:     pose([-0.22, 0.50, -0.38, 1.03, -0.39, 1.26, 0.34, 0.06, 0.02, 0.06, 0.21, 0.95, 0.18, 0.87, 0]),
+    comet:     pose([-0.20, 0.56, 0.04, 1.06, 0.11, 1.27, 0.36, 0.06, -0.14, 0.06, 0.58, 1.15, -0.55, 1.11, 0]),
+    flailA:    pose([0.00, 0.88, -0.16, 1.41, -0.27, 1.61, 0.50, 0.40, -0.20, 0.10, 0.21, 1.82, -0.72, 1.51, 0]),
+    flailB:    pose([0.00, 0.88, -0.11, 1.42, -0.18, 1.64, 0.20, 0.10, -0.40, 0.34, 0.47, 1.51, -0.56, 1.75, 0]),
+    winLow:    pose([-0.22, 0.56, 0.09, 1.01, 0.18, 1.23, 0.18, 0.06, -0.12, 0.06, 0.20, 0.47, -0.34, 0.67, 0]),
+    winUp:     pose([0.00, 0.92, -0.05, 1.47, -0.10, 1.69, 0.16, 0.20, -0.22, 0.20, 0.25, 1.92, -0.55, 1.73, 0]),
+    second:    pose([-0.02, 0.82, 0.00, 1.37, 0.01, 1.60, 0.18, 0.06, -0.20, 0.06, 0.34, 1.77, -0.16, 0.91, 0]),
+    third:     pose([-0.20, 0.72, 0.25, 1.04, 0.47, 1.10, 0.16, 0.06, -0.22, 0.06, 0.26, 0.49, 0.14, 0.49, 0])
+  };
+  POSE.uncoil[STR] = .08;
+  /* the tricks' wind-ups, in SIM.STYLES order (null: half of grab from the air pose) */
+  const WIND = [
+    pose([-.04, .92, .1, 1.45, .14, 1.68, .16, .4, -.04, .36, .2, 1.22, .14, 1.16, 0]),        /* Superman: fists to the chest, knees in */
+    null,                                                                                     /* Star Spread */
+    pose([0, .94, .04, 1.49, .07, 1.72, .16, .18, -.16, .2, .12, 1.98, -.06, 1.98, 0]),        /* Cannonball: arms up */
+    pose([0, .9, .06, 1.45, .1, 1.68, .22, .12, -.24, .1, -.2, .9, -.16, .86, 0]),             /* Lightning Bolt: both hands at the back hip */
+    pose([0, .9, 0, 1.45, .02, 1.68, .14, .14, -.14, .14, -.12, 1.2, .2, 1.18, 0]),            /* Helicopter: arms wrapped round the body */
+    pose([-.12, .86, -.25, 1.395, -.28, 1.62, .24, .12, -.08, .1, 0, 1, -.44, 1, 0]),          /* Moonwalk: weight back */
+    pose([-.02, .84, -.21, 1.36, -.23, 1.59, .46, .3, -.26, .06, .18, 1.72, -.03, 1, 0]),      /* Air Guitar: strum hand high */
+    pose([-.04, .88, .18, 1.385, .3, 1.58, .1, .1, -.1, .08, .18, .94, -.2, 1, 0])             /* Royal Wave: a small bow */
   ];
-  function mix(a, b, k) { const o = new Array(12); for (let i = 0; i < 12; i++) o[i] = a[i] + (b[i] - a[i]) * k; return o; }
-  function wantPose(r) {
-    const sp = clamp(r.v / 1050, 0, 1);
-    if (r.done) { if (r.place === 1) { const j = Math.abs(Math.sin(time * 7 + r.id)) * 9; return POSE.win.map(function (q, i) { return i % 2 && i < 8 ? q + j * 0.5 : q; }); } return r.place === 2 ? mix(POSE.stand, POSE.lose, 0.45) : POSE.lose; }
-    if (r.mode === "ride") return r.sc.k === "balloon" && !r.sc.shot ? POSE.hang : r.sc.k === "cannon" ? (r.sc.shot ? STYLE[0]() : POSE.ball) : r.sc.k === "sling" ? POSE.crouch : POSE.low;
-    if (r.mode === "rail") {
-      let p = mix(POSE.stand, POSE.low, clamp(sp * 2.2, 0, 1)); p = mix(p, POSE.fast, clamp((sp - 0.62) * 2.2 + (r.lit > 0 ? 0.35 : 0), 0, 0.9));
-      const s = Math.sin(time * 3.6 + r.id * 2) * 3.5, lean = clamp(Math.sin(r.H) * 9, -8, 8); p[2] += lean; p[5] += s * 1.5; p[7] -= s * 1.5; p[4] -= lean * 0.4; p[0] += lean * 0.3;
-      const P = w.L.rails[r.id].pieces[r.p], end = P.len - r.s, near = r.p < w.L.rails[r.id].pieces.length - 1 && end < r.v * 0.3 ? 1 - end / (r.v * 0.3) : 0; let duck = Math.max(near, r.squash);
-      for (const o of w.items[r.id]) if (o.k === "bar" && Math.abs(o.u - r.u) < 130) duck = 1;
-      return duck > 0 ? mix(p, POSE.crouch, duck) : p;
-    }
-    if (r.mode === "air" || r.mode === "hop") {
-      if (r.poseI >= 0 && r.poseT < 0.62) return STYLE[r.poseI](r.poseT);
-      if (Math.abs(r.rotV) > 3.2) return POSE.tuck;
-      const left = r.mode === "air" ? (r.plan ? r.plan.T - r.planT : 1) : r.hopV < 0 ? r.hopH / Math.max(1, -r.hopV) : 1;
-      return left < 0.28 ? POSE.reach : POSE.air;
-    }
-    return POSE.stand;
+  /* made from the table: the ball off the rail (on the hitbox centre), uncoil laid forward for a push-off, and
+     Grinding Lightning bursting open (its low body, the star's arms) */
+  const BALL_AIR = pose(POSE.curl, 1), PUSH = pose(POSE.uncoil), OPEN = pose(POSE.lit);
+  for (let i = 1; i < 14; i += 2) BALL_AIR[i] += ANIM.ball.lift;
+  turnUpper(PUSH, -.5); sink(PUSH, .06); PUSH[F1] = .2; PUSH[F1 + 1] = .05; PUSH[F2] = -.32; PUSH[F2 + 1] = .1;
+  /* hand and elbow channels: the hands settle as springs; every other channel decays, at its lead's rate */
+  const SPR = new Uint8Array(NP), LEAD = new Float64Array(NP).fill(1);
+  SPR[H1] = SPR[H1 + 1] = SPR[H2] = SPR[H2 + 1] = 1;
+  LEAD[HIP] = LEAD[HIP + 1] = ANIM.lead.hip; LEAD[NECK] = LEAD[NECK + 1] = ANIM.lead.neck; LEAD[HEAD] = LEAD[HEAD + 1] = ANIM.lead.head;
+  LEAD[F1] = LEAD[F1 + 1] = LEAD[F2] = LEAD[F2 + 1] = ANIM.lead.feet;
+
+  const clamp01 = function (v) { return v < 0 ? 0 : v > 1 ? 1 : v; };
+  const smooth = function (v) { v = clamp01(v); return v * v * (3 - 2 * v); };
+  const easeOut = function (v) { v = 1 - clamp01(v); return 1 - v * v * v; };
+  function wrapPi(a) { a = (a + Math.PI) % TAU; if (a < 0) a += TAU; return a - Math.PI; }
+  function copyPose(d, a) { for (let i = 0; i < NP; i++) d[i] = a[i]; }
+  /* a blend of two poses. The hands turn round the shoulder, so an arm swings past it instead of folding through it
+     (which would flick the elbow over): the short way round, but for most of a turn never right over the head, as a
+     swung arm goes down and through. Which way each hand went is summed into way, so that animate can tell when a
+     target changes its mind */
+  let way = 0;
+  function mixPose(d, a, b, t) {
+    if (t === 0 || t === 1) { const c = t ? b : a; if (d !== c) copyPose(d, c); return; }
+    const a1 = polarA(a, H1), r1 = polarD, a2 = polarA(a, H2), r2 = polarD, b1 = polarA(b, H1), q1 = polarD, b2 = polarA(b, H2), q2 = polarD;
+    const ua = Math.atan2(a[NECK + 1] - a[HIP + 1], a[NECK] - a[HIP]), up = ua + wrapPi(Math.atan2(b[NECK + 1] - b[HIP + 1], b[NECK] - b[HIP]) - ua) * .5;
+    for (let i = 0; i < NP; i++) d[i] = a[i] + (b[i] - a[i]) * t;
+    const sx = d[NECK] + (d[HIP] - d[NECK]) * .1, sy = d[NECK + 1] + (d[HIP + 1] - d[NECK + 1]) * .1;
+    swingHand(d, H1, sx, sy, a1, r1, b1, q1, t, up); swingHand(d, H2, sx, sy, a2, r2, b2, q2, t, up);
   }
-  function joint(ax, ay, bx, by, l, dir) { const dx = bx - ax, dy = by - ay, d = Math.max(0.01, Math.hypot(dx, dy)), h = Math.sqrt(Math.max(0, l * l - d * d / 4)) * dir; return [(ax + bx) / 2 - dy / d * h, (ay + by) / 2 + dx / d * h]; }
-  function figure(p) {
-    const hx = p[0], hy = p[1], nx = p[2], ny = p[3], sx = nx - (nx - hx) * 0.12, sy = ny - (ny - hy) * 0.12, path = new Path2D();
-    const e1 = joint(sx, sy, p[4], p[5], 13, -1), e2 = joint(sx, sy, p[6], p[7], 13, -1), k1 = joint(hx, hy, p[8], p[9], 14.5, 1), k2 = joint(hx, hy, p[10], p[11], 14.5, 1);
-    path.moveTo(p[8], p[9]); path.lineTo(k1[0], k1[1]); path.lineTo(hx, hy); path.lineTo(k2[0], k2[1]); path.lineTo(p[10], p[11]);
-    path.moveTo(p[8], p[9]); path.lineTo(p[8] + 5, p[9]); path.moveTo(p[10], p[11]); path.lineTo(p[10] + 5, p[11]);
-    path.moveTo(hx, hy); path.lineTo(nx, ny); path.moveTo(p[4], p[5]); path.lineTo(e1[0], e1[1]); path.lineTo(sx, sy); path.lineTo(e2[0], e2[1]); path.lineTo(p[6], p[7]);
-    const d = Math.max(1, Math.hypot(nx - hx, ny - hy)); return { path: path, x: nx + (nx - hx) / d * 9 + 1.5, y: ny + (ny - hy) / d * 9 };
+  function swingHand(d, i, sx, sy, a0, r0, a1, r1, t, up) {
+    let da = wrapPi(a1 - a0);
+    if (Math.abs(da) > 2.4) { const u = wrapPi(up - a0); if (da > 0 ? u > .5 && u < da - .5 : u < -.5 && u > da + .5) da -= (da > 0 ? TAU : -TAU); }
+    way = (way * 31 + Math.round((da - a1 + a0) / TAU) + (i === H1 ? 3 : 7)) | 0;
+    const g = a0 + da * t, e = r0 + (r1 - r0) * t;
+    d[i] = sx + e * Math.cos(g); d[i + 1] = sy + e * Math.sin(g);
   }
-  /* (x, y): the feet; base, rot: the body's lean and its flip (about its middle); flip: 1, or -1 hanging under the rail */
-  function drawFigure(x, y, base, rot, side, p, col, pale, a, solid) {
+  /* a hand (channel i) round its shoulder: the turn is returned, the reach left in polarD */
+  let polarD = 0;
+  function polarA(q, i) {
+    const dx = q[i] - (q[NECK] + (q[HIP] - q[NECK]) * .1), dy = q[i + 1] - (q[NECK + 1] + (q[HIP + 1] - q[NECK + 1]) * .1);
+    polarD = Math.hypot(dx, dy); return Math.atan2(dy, dx);
+  }
+  /* point (x, y) rotated by (c, s) about (ox, oy), into channel i */
+  function rpt(p, i, ox, oy, x, y, c, s) { p[i] = ox + x * c - y * s; p[i + 1] = oy + x * s + y * c; }
+  /* the upper body (neck, head, hands) turned about the hip: + leans back, - forward */
+  function turnUpper(p, a) {
+    const c = Math.cos(a), s = Math.sin(a), ox = p[HIP], oy = p[HIP + 1];
+    rpt(p, NECK, ox, oy, p[NECK] - ox, p[NECK + 1] - oy, c, s); rpt(p, HEAD, ox, oy, p[HEAD] - ox, p[HEAD + 1] - oy, c, s);
+    rpt(p, H1, ox, oy, p[H1] - ox, p[H1 + 1] - oy, c, s); rpt(p, H2, ox, oy, p[H2] - ox, p[H2 + 1] - oy, c, s);
+  }
+  /* the whole body turned about (ox, oy) */
+  function turnAll(p, ox, oy, a) { const c = Math.cos(a), s = Math.sin(a); for (let i = 0; i < 14; i += 2) rpt(p, i, ox, oy, p[i] - ox, p[i + 1] - oy, c, s); }
+  /* an arm (hand channel i) turned about its shoulder */
+  function turnArm(p, i, a) {
+    const sx = p[NECK] + (p[HIP] - p[NECK]) * .1, sy = p[NECK + 1] + (p[HIP + 1] - p[NECK + 1]) * .1;
+    rpt(p, i, sx, sy, p[i] - sx, p[i + 1] - sy, Math.cos(a), Math.sin(a));
+  }
+  /* everything but the feet lowered by d: a sink into the knees (d < 0 rises) */
+  function sink(p, d) { p[HIP + 1] -= d; p[NECK + 1] -= d; p[HEAD + 1] -= d; p[H1 + 1] -= d; p[H2 + 1] -= d; }
+  /* hands and feet pushed out from the middle of the torso: by a share of their distance, and by a length */
+  function spread(p, rel, abs) {
+    const cx = (p[HIP] + p[NECK]) / 2, cy = (p[HIP + 1] + p[NECK + 1]) / 2;
+    for (let i = F1; i <= H2; i += 2) { const dx = p[i] - cx, dy = p[i + 1] - cy, d = Math.hypot(dx, dy) || 1; p[i] += dx * rel + dx / d * abs; p[i + 1] += dy * rel + dy / d * abs; }
+  }
+  /* a damped spring let go from 1 at rest, t s ago: 1 down to 0 with one small overshoot (none with reduced motion) */
+  function release(t, hz, z) {
+    if (t <= 0) return 1;
+    if (RM) return 1 - smooth(t * hz * .9);
+    const w0 = TAU * hz, wd = w0 * Math.sqrt(1 - z * z);
+    return Math.exp(-z * w0 * t) * (Math.cos(wd * t) + z * w0 / wd * Math.sin(wd * t));
+  }
+  /* torso and neck kept at their lengths, which a blend between leans would shorten, except as the body curls up */
+  function fit(p, a, b, len, lo, hi) {
+    const dx = p[b] - p[a], dy = p[b + 1] - p[a + 1], d = Math.hypot(dx, dy); if (d <= lo) return 0;
+    const k = (d >= hi ? len : lo + (d - lo) * (len - lo) / (hi - lo)) / d - 1;
+    p[b] += dx * k; p[b + 1] += dy * k; return k;
+  }
+  function bones(p) {
+    const nx = p[NECK], ny = p[NECK + 1];
+    if (fit(p, HIP, NECK, .55, .42, .5)) { p[HEAD] += p[NECK] - nx; p[HEAD + 1] += p[NECK + 1] - ny; }
+    fit(p, NECK, HEAD, .23, .17, .21);
+  }
+
+  /* ---- events ---- the poses key off these: cue() marks them as they come, the next frame times them on the racer's clock */
+  const EVK = ["jump", "launch", "land", "fire", "pop", "warp", "spawn", "slip", "lit", "unlit", "use", "shield", "smash", "finish"], NE = EVK.length, EVI = Object.create(null);
+  EVK.forEach(function (k, i) { EVI[k] = i; });
+  const E_JUMP = 0, E_LAUNCH = 1, E_LAND = 2, E_FIRE = 3, E_POP = 4, E_WARP = 5, E_SPAWN = 6, E_LIT = 8, E_UNLIT = 9, E_USE = 10, E_SHIELD = 11, E_SMASH = 12;
+  function cue(e) {
+    const v = V[e.r], i = EVI[e.k]; if (!v || i === undefined) return;
+    v.pend[i] = 1;
+    if (i === E_LAND) { v.landClean = e.clean !== false; v.landAir = e.t || 0; }
+    else if (i === E_USE) v.useK = e.h;
+  }
+
+  /* ---- states ---- in priority order; a change of state (or of trick, or of place) keeps the offset */
+  const K_PRE = 0, K_RAIL = 1, K_FIN = 2, K_DROP = 3, K_TRICK = 4, K_FLIP = 5, K_SAIL = 6, K_DRIFT = 7, K_AIR = 8,
+    K_SLING = 9, K_LOAD = 10, K_SHOT = 11, K_HANG = 12, K_DIVE = 13, K_COMET = 14;
+  function airy(k) { return k >= K_DROP && k <= K_AIR; }
+  function rateOf(k, from) {
+    const B = ANIM.blend;
+    if (from === K_TRICK && airy(k)) return B.trickOut;
+    switch (k) {
+      case K_RAIL: return airy(from) || from === K_SHOT || from === K_LOAD || from === K_DIVE || from === K_SLING ? B.land : B.grind;
+      case K_FIN: case K_PRE: return B.finish;
+      case K_AIR: case K_DROP: return B.air;
+      case K_FLIP: return B.flip;
+      case K_TRICK: case K_SHOT: case K_DIVE: return B.trickIn;
+      case K_SAIL: return B.sail;
+      case K_DRIFT: return B.drift;
+      case K_LOAD: return B.ball;
+      case K_HANG: return B.hang;
+      default: return B.grind;
+    }
+  }
+
+  /* ---- per-racer view state ---- allocated once per race in setWorld */
+  function seenState(r) {
+    const v = { x: r.x, y: r.y, b: r.base, r: 0, side: r.side, s: r.s, px: r.x, py: r.y, pb: r.base, pr: 0, ps: r.s, pp: r.p, pm: r.mode, trail: [], gh: [], gi: 0, spark: 0, tick: 0,
+      vP: new Float64Array(NP), vT: new Float64Array(NP), vO: new Float64Array(NP), vV: new Float64Array(NP), dP: new Float64Array(NP),
+      key: -1, sub: 0, rate: 24, hand: 24, rotRate: 24, ac: 0, ev: new Float64Array(NE).fill(-9), pend: new Uint8Array(NE), fresh: new Uint8Array(NE),
+      landClean: true, landAir: 0, useK: "", fireK: "", rideK: "", mode: r.mode, railT: 0, easeSide: false, ab: r.base, ar: 0, lb: 0, lr: 0, lit: false,
+      hy: 0, hv: 0, lastUp: 0, sy: 0, sv: 0, dk: 0, dkv: 0, ha: 0, hav: 0, hl: 0, hlv: 0, stw: 0, lift: 0, ta: 0,
+      wasFlip: false, kickT: -9, toT: -9, toC: 0, trickN: 0, trickI: -1, trickT: 0, wasPre: w.t === 0, goT: -9, finT: 0, way: 0, th: new Float64Array(4) };
+    for (let i = 0; i < 6; i++) v.gh.push({ on: false, x: 0, y: 0, b: 0, r: 0, side: 1, a: 0, p: new Float64Array(NP) });
+    return v;
+  }
+
+  /* ---- poses ---- each writes the target into p */
+  /* the start's countdown: idle sinking into ready, breathing and shifting weight, each racer a little differently */
+  function posePre(r, v, p) {
+    const C = ANIM.count, t = v.ac, ph = r.id * 1.9;
+    mixPose(p, POSE.idle, POSE.ready, C.depth[r.id] * smooth((t - C.wait - r.id * C.stagger) / C.sink));
+    if (RM) return;
+    const b = C.breathe * Math.sin(TAU * C.breatheHz * t + ph), s = C.shift * Math.sin(TAU * C.shiftHz * t + ph * 1.3);
+    p[NECK + 1] += b; p[HEAD + 1] += b; p[H1 + 1] += b * .6; p[H2 + 1] += b * .6;
+    p[HIP] += s; p[NECK] += s * .6; p[HEAD] += s * .5; p[H1] += s * .5; p[H2] += s * .5;
+  }
+  /* overhead bars ahead on this rail: 0 clear .. 1 right under one */
+  function duckTarget(r) {
+    const D = ANIM.duck; let k = 0;
+    for (const o of w.items[r.id]) {
+      if (o.k !== "bar" || o.u === undefined || o.st.gone) continue;
+      const d = o.u - r.u; if (d > D.far || d < -D.after) continue;
+      k = Math.max(k, d > D.near ? smooth((D.far - d) / (D.far - D.near)) : 1);
+    }
+    return k;
+  }
+  /* a hard push through the extension laid forward, back into p by T; base: a pose it pushes into, eased off over hold s */
+  function pushOff(p, t, hit, T, base, hold) {
+    if (base) mixPose(p, p, base, 1 - smooth((t - T) / hold));
+    mixPose(p, p, PUSH, t < hit ? easeOut(t / hit) : 1 - smooth((t - hit) / (T - hit)));
+  }
+  /* a sloppy landing: thrown forward, the back leg kicked off the rail, the arms windmilling, then balance caught */
+  function stumble(v, p, tl) {
+    const S = ANIM.stumble, q = tl / S.t, ws = 1 - smooth((tl - S.t + S.catch) / S.catch);
+    mixPose(p, p, POSE.stumble, ws);
+    const sx = p[NECK] + (p[HIP] - p[NECK]) * .1, sy = p[NECK + 1] + (p[HIP + 1] - p[NECK + 1]) * .1, a = TAU * S.turns * easeOut(q), e = ws * smooth(q / .12);
+    p[H1] += (sx + S.arm * Math.sin(a + S.ph1) - p[H1]) * e; p[H1 + 1] += (sy + S.arm * Math.cos(a + S.ph1) - p[H1 + 1]) * e;
+    p[H2] += (sx + S.arm * Math.sin(a + S.ph2) - p[H2]) * e; p[H2 + 1] += (sy + S.arm * Math.cos(a + S.ph2) - p[H2 + 1]) * e;
+    v.stw = ws;
+  }
+  /* grinding, and everything that happens on the rail */
+  const tk = new Float64Array(NP), tw = new Float64Array(NP);   /* scratch poses */
+  function poseRail(r, v, p) {
+    const A = ANIM, G = A.grind, E = v.ev, t = v.ac, sp = clamp(r.v / G.vmax, 0, 1), ph = r.id * G.phase;
+    if (sp <= G.idle) copyPose(p, POSE.idle);
+    else if (sp <= G.cruise) mixPose(p, POSE.idle, POSE.cruise, smooth((sp - G.idle) / (G.cruise - G.idle)));
+    else mixPose(p, POSE.cruise, POSE.fast, smooth((sp - G.cruise) / (G.fast - G.cruise)));
+    /* slopes: pushing over the front foot uphill, sitting back with the arms up downhill */
+    const sl = Math.sin(r.H) * r.side;
+    mixPose(p, p, sl > 0 ? POSE.uphill : POSE.downhill, A.slope.w * smooth(Math.abs(sl) / A.slope.full));
+    /* loops and ceilings; at speed, fast held and the hip pulled down as if by the g */
+    const I = A.inv, inv = smooth((I.from - Math.cos(r.H) * r.side) / I.span);
+    if (inv > 0) { const hs = smooth((sp - I.fast) / I.fastSpan); mixPose(p, p, POSE.inverted, I.w * inv * (1 - hs)); sink(p, I.hip * inv * hs); }
+    /* Grinding Lightning: a curl, a burst open through the star's arms, then low and swept back, hands trembling */
+    const L = A.lit;
+    if (r.lit > 0) {
+      const tl = t - E[E_LIT];
+      if (tl < L.curl) mixPose(p, p, POSE.coil, smooth(tl / L.curl));
+      else if (tl < L.curl + L.open) mixPose(p, POSE.coil, OPEN, easeOut((tl - L.curl) / L.open));
+      else mixPose(p, OPEN, POSE.lit, smooth((tl - L.curl - L.open) / L.settle));
+      if (!RM) { const q = L.tremble * Math.sin(TAU * L.hz * t + ph); p[H1 + 1] += q; p[H2 + 1] -= q; p[H1] -= q * .5; p[H2] += q * .5; }
+    } else { const tu = t - E[E_UNLIT]; if (tu < 1) mixPose(p, p, POSE.lit, release(tu, L.riseHz, L.riseDamp)); }
+    /* the hip spring: dips press the body down, crests let it up */
+    sink(p, v.sy);
+    if (v.dk) mixPose(p, p, POSE.duck, v.dk);
+    /* the last moments before an edge: sinking to spring, the feet where they were, arms drawn back */
+    const R = w.L.rails[r.id], P = R.pieces[r.p];
+    if (r.p < R.pieces.length - 1 && !r.done) {
+      const e = A.edge.w * smooth(1 - (P.len - r.s) / Math.max(1, r.v * A.edge.t));
+      if (e > 0) { const a = p[F1], b = p[F1 + 1], c = p[F2], d = p[F2 + 1]; mixPose(p, p, POSE.coil, e); p[F1] = a; p[F1 + 1] = b; p[F2] = c; p[F2 + 1] = d; p[H1] -= A.edge.arms * e; p[H2] -= A.edge.arms * e; }
+    }
+    /* pushes off: at the start into cruise, and out of a slingshot into fast */
+    const go = t - v.goT; if (go < A.go.t + A.go.cruise) pushOff(p, go, A.go.hit, A.go.t, POSE.cruise, A.go.cruise);
+    if (v.fireK === "sling") { const tf = t - E[E_FIRE]; if (tf < A.whip.t) pushOff(p, tf, A.whip.hit, A.whip.t, null, 0); }
+    /* back from a fall: out of the ball, through the extension, into cruise and on to the grind */
+    const ts = t - E[E_SPAWN], S = A.spawn;
+    if (ts < S.t) {
+      const q = ts / S.t;
+      if (q < S.mid) mixPose(p, POSE.curl, POSE.uncoil, smooth(q / S.mid));
+      else { const k = smooth((q - S.mid) / (1 - S.mid)); mixPose(tk, POSE.cruise, p, k); mixPose(p, POSE.uncoil, tk, k); }
+    }
+    /* landing: down within .03 s, held .04 s, then let go on the hip spring with one small overshoot, the arms last */
+    const tl = t - E[E_LAND], Ld = A.land;
+    v.stw = 0;
+    if (v.landClean) {
+      if (tl < 1.2) {
+        const d = clamp(Ld.min + v.landAir * Ld.perAir, Ld.min, 1), t0 = Ld.hit + Ld.hold;
+        const wb = d * release(tl - t0, A.hip.hz, A.hip.damp), wh = d * release(tl - t0 - Ld.hands, A.hip.hz, A.hip.damp);
+        for (let i = 0; i < H1; i++) p[i] += (POSE.land[i] - p[i]) * wb;
+        mixPose(tk, p, POSE.land, wh); for (let i = H1; i < ROT; i++) p[i] = tk[i];
+        p[STR] += Ld.squash * Math.max(0, wb);
+      }
+    } else if (tl < A.stumble.t) stumble(v, p, tl);
+    /* balance: the hip swaying, the chest countering, the hands seesawing; at speed, a fine rail tremble instead */
+    if (!RM) {
+      const k = (1 - G.calm * sp) * (1 - v.stw), s1 = Math.sin(TAU * G.swayHz * t + ph), s2 = Math.sin(TAU * G.handHz * t + ph);
+      const tr = G.tremble * smooth((sp - .3) / .5) * Math.sin(TAU * G.trembleHz * t + ph);
+      p[HIP] += G.sway * k * s1; p[NECK] -= G.sway * G.chest * k * s1; p[HEAD] -= G.sway * G.chest * k * s1;
+      p[H1 + 1] += G.hand * k * s2; p[H2 + 1] -= G.hand * k * s2;
+      p[HIP + 1] += tr; p[NECK + 1] += tr; p[HEAD + 1] += tr;
+    }
+  }
+  /* over the line, on the rail: 1st jumps for joy, 2nd waves, 3rd gets its breath back */
+  function poseFinish(r, v, p) {
+    const F = ANIM.finish, t = v.ac - v.finT, ph = r.id * 1.7;
+    if (r.place === 1) {
+      const q = (t * F.hz) % 1, u = q < F.push ? 0 : q < F.top ? easeOut((q - F.push) / (F.top - F.push)) : q < F.down ? 1 : 1 - smooth((q - F.down) / (1 - F.down));
+      mixPose(p, POSE.winLow, POSE.winUp, u);
+      const a = (q - F.off) / (F.on - F.off);
+      if (a > 0 && a < 1) { v.lift = F.hop * 4 * a * (1 - a); p[H1 + 1] += F.pump * Math.sin(Math.PI * a); p[H1] -= F.pump * .3 * Math.sin(Math.PI * a); }
+    } else if (r.place === 2) {
+      copyPose(p, POSE.second); if (RM) return;
+      p[H1] += F.wave * Math.sin(TAU * F.waveHz * t); p[HEAD + 1] += F.nod * Math.sin(TAU * F.nodHz * t);
+      const s = F.shift * Math.sin(TAU * F.shiftHz * t + ph); p[HIP] += s; p[NECK] += s * .5; p[HEAD] += s * .4;
+    } else {
+      copyPose(p, POSE.third); if (RM) return;
+      const b = F.breath * Math.sin(TAU * F.breathHz * t); p[NECK + 1] += b; p[HEAD + 1] += b; p[HIP + 1] += b * .3;
+      const c = t % F.shakeEvery; if (c < F.shakeT) p[HEAD] += F.shake * Math.sin(TAU * F.shakeHz * c) * Math.sin(Math.PI * c / F.shakeT);
+    }
+  }
+  /* climbing, cresting and dropping by upward speed, the take-off uncoiling, the flip's kick-out, the reach for the rail */
+  function poseAir(v, p, up, left) {
+    const A = ANIM, t = v.ac;
+    if (up >= 0) mixPose(p, POSE.crest, POSE.climb, smooth(up)); else mixPose(p, POSE.crest, POSE.descend, smooth(-up));
+    p[STR] = A.air.stretch * Math.min(1, Math.abs(up));
+    /* over the apex the legs pedal one slow half-cycle: the back foot up and over, the front one down and under */
+    const q = clamp01((A.apex.band - up) / (2 * A.apex.band));
+    if (q > 0 && q < 1) { const s = Math.sin(Math.PI * q), c = .5 * Math.sin(TAU * q) * A.apex.pedal; p[F2] -= c; p[F2 + 1] += A.apex.lift * s * s; p[F1] += c; p[F1 + 1] -= A.apex.lift * .4 * s * s; }
+    const tj = t - v.toT - A.jump.dip; if (tj < A.jump.ext) { const k = Math.min(1, 1 - tj / A.jump.ext); mixPose(p, p, POSE.uncoil, k * k); }
+    const tf = t - v.kickT, F = A.flip; if (tf < F.out) mixPose(p, p, POSE.uncoil, tf < F.kick ? smooth(tf / F.kick) : 1 - smooth((tf - F.kick) / (F.out - F.kick)));
+    if (left < A.reach) mixPose(p, p, POSE.reach, smooth((A.reach - left) / A.reach));
+  }
+  /* SIM turns the body; this only curls it: tighter upside down, a little open near upright, centred on the hitbox */
+  function poseFlip(v, p, fw) {
+    const F = ANIM.flip, tight = .5 - .5 * Math.cos(v.r);
+    mixPose(p, p, POSE.grab, fw);
+    const k = (F.knees * tight - F.open * (1 - tight)) * fw;
+    p[F1 + 1] += k; p[F2 + 1] += k; p[H1] -= k * .5; p[H2] -= k * .5;
+    const dy = (F.centre - (p[HIP + 1] + p[NECK + 1]) / 2) * fw; for (let i = 1; i < 14; i += 2) p[i] += dy;
+  }
+  /* the eight tricks' held silhouettes, in SIM.STYLES order: h s after the snap, u (0..1) through the hold */
+  const TRICK = [
+    function (p, h) {          /* Superman: punched out flat, legs fluttering, the body bobbing */
+      copyPose(p, POSE.superman); if (RM) return;
+      const S = ANIM.superman, f = S.flutter * Math.sin(TAU * S.hz * h), b = S.bob * Math.sin(TAU * S.bobHz * h);
+      p[F1 + 1] += f; p[F2 + 1] -= f; for (let i = 1; i < 14; i += 2) p[i] += b;
+    },
+    function (p, h) {          /* Star Spread: bursts 8% too far and settles, all four limbs pulsing */
+      const S = ANIM.star; copyPose(p, POSE.star);
+      spread(p, S.over * Math.exp(-h / S.settle), RM ? 0 : S.pulse * Math.sin(TAU * S.hz * h));
+    },
+    function (p, h, u) {       /* Cannonball: curled up, the quills turning forward exactly twice, then popping open */
+      const S = ANIM.cannonball; copyPose(p, BALL_AIR);
+      const r = -TAU * S.turns * smooth(u / S.pop);
+      if (u > S.pop) mixPose(p, p, POSE.star, smooth((u - S.pop) / (1 - S.pop)));
+      p[ROT] = r;
+    },
+    function (p, h, u) {       /* Lightning Bolt: thrown back, one arm fired straight up, the pointing hand jabbing twice */
+      const S = ANIM.bolt; copyPose(p, POSE.bolt);
+      const j = S.jab * Math.pow(Math.max(0, Math.sin(TAU * S.jabs * u)), 2), sx = p[NECK] + (p[HIP] - p[NECK]) * .1, sy = p[NECK + 1] + (p[HIP + 1] - p[NECK + 1]) * .1;
+      const dx = p[H1] - sx, dy = p[H1 + 1] - sy, d = Math.hypot(dx, dy) || 1; p[H1] -= dx / d * j; p[H1 + 1] -= dy / d * j;
+    },
+    function (p, h, u) {       /* Helicopter: two full turns about the long axis, easing out, the limbs swapping sides. Seen a little from
+                                  above, the arms ride an ellipse round the shoulders; the legs trail them, so one pair is always spread */
+      const S = ANIM.heli; copyPose(p, POSE.heli);
+      const a = TAU * S.turns * Math.sin(Math.PI / 2 * u), c = Math.cos(a), sn = Math.sin(a), cl = Math.cos(a - S.lag), ax = (p[HIP] + p[NECK]) / 2;
+      p[HEAD] = ax + (p[HEAD] - ax) * c;
+      for (let i = H1; i <= H2; i += 2) { const d = p[i] - ax; p[i] = ax + d * c; p[i + 1] += d * sn * S.tilt; }
+      p[F1] = ax + (p[F1] - ax) * cl; p[F2] = ax + (p[F2] - ax) * cl;
+      p[KD] = cl;
+    },
+    function (p, h) {          /* Moonwalk: the feet sliding back in turn, a hand at the brow, the head dipping each step */
+      const S = ANIM.moon, a = TAU * S.hz * h, d = S.dip * Math.abs(Math.sin(a));
+      mixPose(p, POSE.moonA, POSE.moonB, .5 - .5 * Math.cos(a)); p[HEAD + 1] -= d; p[NECK + 1] -= d * .4; p[H1 + 1] -= d;
+    },
+    function (p, h, u) {       /* Air Guitar: three hard strums, the head thrashing with each, the front leg kicking on the last */
+      const S = ANIM.guitar, q = Math.min(S.strums - 1e-6, u * S.strums), f = q - Math.floor(q);
+      const s = f < S.down ? easeOut(f / S.down) : 1 - smooth((f - S.down) / (1 - S.down));
+      mixPose(p, POSE.guitarA, POSE.guitarB, s); p[HEAD + 1] -= S.thrash * s; p[HEAD] += S.thrash * .8 * s;
+      if (q >= S.strums - 1) { const k = Math.sin(Math.PI * (q - S.strums + 1)); p[F1] += S.kick * .8 * k; p[F1 + 1] += S.kick * k; }
+    },
+    function (p, h) {          /* Royal Wave: straight-backed, the hand turning at the wrist, the other tucked behind, chin up */
+      const S = ANIM.wave, s = Math.sin(TAU * S.hz * h); copyPose(p, POSE.wave);
+      p[H1] += S.amp * s; p[H1 + 1] -= S.amp * .3 * s * s; p[HEAD] -= S.chin;
+    }
+  ];
+  /* a trick over the air pose in p: wind-up, a fast snap into the silhouette (there by .14 s), then the held motion */
+  function poseTrick(r, p) {
+    const T = ANIM.trick, t = r.poseT, k = r.poseI;
+    if (WIND[k]) copyPose(tw, WIND[k]); else mixPose(tw, p, POSE.grab, .5);
+    if (t < T.wind) { mixPose(p, p, tw, smooth(t / T.wind)); return; }
+    const h = Math.max(0, t - T.snap);
+    TRICK[k](tk, h, clamp01(h / (T.hold - T.snap)));
+    if (t < T.snap) mixPose(p, tw, tk, easeOut((t - T.wind) / (T.snap - T.wind))); else copyPose(p, tk);
+  }
+  /* carried by a wind stream: sat back, arms spread in a V that fills and eases, banking gently, legs kicking */
+  function poseSail(v, p) {
+    copyPose(p, POSE.sail);
+    if (RM) return;
+    const S = ANIM.sail, t = v.ac, b = S.breathe * Math.sin(TAU * S.breatheHz * t), k = S.kick * Math.sin(TAU * S.kickHz * t);
+    turnArm(p, H1, -b); turnArm(p, H2, b); p[ROT] += S.bank * Math.sin(TAU * S.bankHz * t);
+    p[F1] += k; p[F2] -= k;
+  }
+  /* low gravity: a slow-motion breaststroke, the hands drawing circles in front of the chest, a frog kick behind them,
+     the body lifting with each stroke */
+  function poseDrift(v, p) {
+    copyPose(p, POSE.drift);
+    if (RM) return;
+    const D = ANIM.drift, a = TAU * D.hz * v.ac, sx = p[NECK] + (p[HIP] - p[NECK]) * .1, sy = p[NECK + 1] + (p[HIP + 1] - p[NECK + 1]) * .1;
+    p[H1] = sx + .36 + D.reach * Math.cos(a); p[H1 + 1] = sy - .04 + D.lift * Math.sin(a);
+    p[H2] = sx + .3 + D.reach * Math.cos(a - .5); p[H2 + 1] = sy - .1 + D.lift * Math.sin(a - .5);
+    const kx = D.kick * Math.cos(a + 1.2), ky = D.kick * .8 * Math.sin(a + 1.2), b = D.bob * Math.sin(a - .8);
+    p[F1] += kx; p[F1 + 1] += ky; p[F2] -= kx; p[F2 + 1] += ky;
+    for (let i = 1; i < 14; i += 2) p[i] += b;
+  }
+  /* falling off upside down: flailing, hands circling */
+  function poseDrop(v, p) {
+    const D = ANIM.flail, a = TAU * D.hz * v.ac;
+    mixPose(p, POSE.flailA, POSE.flailB, .5 - .5 * Math.cos(a));
+    p[H1] += D.hand * Math.cos(a); p[H1 + 1] += D.hand * Math.sin(a); p[H2] -= D.hand * Math.cos(a); p[H2 + 1] -= D.hand * Math.sin(a);
+  }
+  /* the slingshot: sinking back into the band, the hands on it trembling harder as it tightens */
+  function poseSling(r, v, p) {
+    const S = ANIM.sling, k = smooth(r.sc.t / S.pull);
+    mixPose(p, POSE.cruise, POSE.sling, k);
+    if (RM) return;
+    const a = S.tremble + (S.tight - S.tremble) * k, x = a * Math.sin(TAU * S.hz * v.ac), y = a * Math.sin(TAU * S.hz * 1.3 * v.ac + 1);
+    p[H1] += x; p[H1 + 1] += y; p[H2] -= y; p[H2 + 1] += x;
+  }
+  /* out of the cannon: Superman stretched along the flight (the body lies along x, so the stretch is a negative STR), reaching at the end */
+  function poseShot(r, v, p) {
+    const it = r.sc.it, z = clamp((r.u - it.u) / Math.max(1, it.u2 - it.u), 0, 1), el = v.ac - v.ev[E_FIRE], left = z > .02 ? el * (1 / z - 1) : 1;
+    TRICK[0](p, el, 0); p[STR] = -ANIM.cannon.str;
+    if (left < ANIM.reach) mixPose(p, p, POSE.reach, smooth((ANIM.reach - left) / ANIM.reach));
+  }
+  /* the balloon: both hands up on the string, the body swinging below them as a pendulum, knees drawn up and swinging on
+     their own spring */
+  function poseHang(v, p) {
+    const py = ANIM.hang.y, c = Math.cos(v.ha), sn = Math.sin(v.ha);
+    rpt(p, NECK, 0, py, .04, -.5, c, sn); rpt(p, HEAD, 0, py, .15, -.3, c, sn); rpt(p, HIP, 0, py, .01, -1.05, c, sn);
+    const c2 = Math.cos(v.hl), s2 = Math.sin(v.hl);
+    rpt(p, F1, p[HIP], p[HIP + 1], .24, -.37, c2, s2); rpt(p, F2, p[HIP], p[HIP + 1], .1, -.45, c2, s2);
+    p[H1] = -.03; p[H1 + 1] = py; p[H2] = .05; p[H2 + 1] = py;
+    p[ROT] = 0; p[KD] = 1; p[ED] = -1; p[BALL] = 0; p[STR] = 0;
+  }
+  /* the balloon pops: limbs flung out for a moment, then a swan dive along the flight, the arms flapping a little */
+  function poseDive(v, p) {
+    const S = ANIM.swan; copyPose(tk, POSE.swan);
+    if (!RM) { const f = S.flap * Math.sin(TAU * S.flapHz * v.ac); tk[H1 + 1] += f; tk[H2 + 1] += f; }
+    const t = v.ac - v.ev[E_POP];
+    mixPose(p, POSE.star, tk, smooth((t - S.startle) / S.t));
+    if (t > S.under) mixPose(p, p, POSE.descend, smooth((t - S.under) / S.underT));
+  }
+  /* surfing the comet: carving, hips and arms swinging, the knees soaking up the bumps */
+  function poseComet(r, v, p) {
+    const C = ANIM.comet; copyPose(p, POSE.comet); sink(p, v.sy);
+    if (RM) return;
+    const s = Math.sin(TAU * C.hz * v.ac + r.id);
+    p[HIP] += C.hip * s; p[NECK] -= C.hip * .3 * s; turnArm(p, H1, C.arms * s); turnArm(p, H2, C.arms * s);
+  }
+  /* a hazard hit (used, smashed or shielded): a .18 s jolt on top of the pose, chest thrown back, arms flung */
+  function jolt(v, p) {
+    const J = ANIM.jolt, E = v.ev, tj = v.ac - Math.max(v.useK === "spring" ? -9 : E[E_USE], E[E_SHIELD], E[E_SMASH]);
+    if (tj < 0 || tj >= J.t) return;
+    const k = tj < J.hit ? smooth(tj / J.hit) : 1 - smooth((tj - J.hit) / (J.t - J.hit));
+    turnUpper(p, J.back * k); p[H1] -= J.fling * .4 * k; p[H1 + 1] += J.fling * k; p[H2] -= J.fling * k; p[H2 + 1] += J.fling * .7 * k;
+  }
+
+  /* ---- where the drawn body is in the world ---- the same steps as drawFigure */
+  function sideOf(s) { return Math.abs(s) < 0.12 ? 0.12 : s; }
+  function toWorld(v, p, px, py, o) {
+    const st = p[STR]; let x = px, y = py;
+    if (p[ROT]) { const cx = (p[HIP] + p[NECK]) / 2, cy = (p[HIP + 1] + p[NECK + 1]) / 2, c = Math.cos(p[ROT]), s = Math.sin(p[ROT]), dx = x - cx, dy = y - cy; x = cx + dx * c - dy * s; y = cy + dx * s + dy * c; }
+    x *= U * (1 - st * .5); y *= U * (1 + st);
+    if (v.r) { const c = Math.cos(v.r), s = Math.sin(v.r), dy = y - HB, x2 = x * c - dy * s; y = HB + x * s + dy * c; x = x2; }
+    y *= -sideOf(v.side);
+    const c = Math.cos(v.b), s = Math.sin(v.b);
+    o.x = v.x + x * c + y * s; o.y = v.y - x * s + y * c;
+    return o;
+  }
+  /* feet on the real rail while grinding: loops, zigzags and tight curves included; back to flat near a piece's ends */
+  const FO = { x: 0, y: 0, H: 0, K: 0, side: 1, i: 0 };
+  function lockFeet(r, v, p) {
+    const L = ANIM.lock, P = w.L.rails[r.id].pieces[r.p];
+    const wt = smooth(v.railT / L.settle) * (1 - smooth(p[BALL] / .5)) * smooth((Math.abs(v.side) - .12) / .4); if (wt <= 0) return;
+    const cb = Math.cos(v.b), sb = Math.sin(v.b), sd = sideOf(v.side), st = p[STR], ex = 1 - st * .5, ey = 1 + st, rr = p[ROT];
+    const cx = (p[HIP] + p[NECK]) / 2, cy = (p[HIP + 1] + p[NECK + 1]) / 2, cr = Math.cos(-rr), sr = Math.sin(-rr);
+    for (let f = F1; f <= F2; f += 2) {
+      const s = v.s + p[f] * ex * U, k = wt * smooth((P.len - s) / L.fade) * smooth(s / L.fade) * (f === F2 ? 1 - v.stw : 1);
+      if (k <= 0) continue;
+      SIM.at(w, P, clamp(s, 0, P.len), FO);
+      const dx = FO.x - v.x, dy = FO.y - v.y; let x = dx * cb - dy * sb, y = (dx * sb + dy * cb) / -sd;
+      if (v.r) { const c = Math.cos(v.r), s2 = Math.sin(v.r), yy = y - HB, x2 = x * c + yy * s2; y = HB - x * s2 + yy * c; x = x2; }
+      x /= U * ex; y = (y / U + L.lift) / ey;
+      if (rr) { const ox = x - cx, oy = y - cy; x = cx + ox * cr - oy * sr; y = cy + ox * sr + oy * cr; }
+      p[f] += (x - p[f]) * k; p[f + 1] += (y - p[f + 1]) * k;
+    }
+  }
+
+  /* ---- one racer's pose for this frame ---- dt: the pose clock's step (it runs through the countdown, not a pause) */
+  function animate(r, v, dt) {
+    const A = ANIM, vP = v.vP, vT = v.vT, vO = v.vO, vV = v.vV, p = v.dP;
+    v.ac += dt; const t = v.ac;
+    for (let i = 0; i < NE; i++) if (v.pend[i]) { v.ev[i] = t; v.fresh[i] = 1; v.pend[i] = 0; } else v.fresh[i] = 0;
+    const F = v.fresh, first = v.key < 0, snap = first || F[E_SPAWN] === 1;
+    if (snap || F[E_WARP]) { v.hy = v.hv = v.sy = v.sv = v.dkv = v.ha = v.hav = v.hl = v.hlv = v.lb = v.lr = 0; vV.fill(0); if (snap) { v.dk = 0; v.lastUp = 0; } }
+    const pre = w.t === 0, ride = r.mode === "ride", air = r.mode === "air" || r.mode === "hop", modeChange = !snap && r.mode !== v.mode;
+    /* what changed since the last frame */
+    if (v.wasPre && !pre) v.goT = t;
+    v.wasPre = pre;
+    if (v.wasFlip && !r.flipping && air) v.kickT = t;
+    v.wasFlip = r.flipping && air;
+    if (r.poseI !== v.trickI || r.poseT < v.trickT) v.trickN++;
+    v.trickI = r.poseI; v.trickT = r.poseT;
+    if (F[E_FIRE]) v.fireK = v.rideK;
+    if (ride) v.rideK = r.sc.k;
+    /* lightning cut short (at the line) eases out like its end */
+    const lit = r.lit > 0; if (v.lit && !lit && !F[E_UNLIT] && r.mode === "rail") v.ev[E_UNLIT] = t;
+    v.lit = lit;
+    v.railT = r.mode === "rail" && !modeChange ? v.railT + dt : 0;
+    /* upward speed (normalised) and the time left in the air */
+    const up = r.mode === "hop" ? r.hopV / A.up : r.mode === "air" || (ride && (r.sc.k === "balloon" || r.sc.shot)) ? -r.vy / A.up : 0, upc = clamp(up, -1, 1);
+    const left = r.mode === "air" ? (r.plan ? r.plan.T - r.planT : 1) : r.mode === "hop" ? (r.hopV < 0 ? -r.hopH / r.hopV : 1) : 1;
+    /* which state, first match wins */
+    const fw = smooth((Math.abs(r.rotV) - A.flip.from) / (A.flip.to - A.flip.from)), T = A.trick;
+    let k = K_AIR, sub = 0;
+    if (ride) { const q = r.sc.k; k = q === "sling" ? K_SLING : q === "cannon" ? (r.sc.shot ? K_SHOT : K_LOAD) : q === "balloon" ? (r.sc.shot ? K_DIVE : K_HANG) : K_COMET; }
+    else if (r.mode === "rail") { k = pre ? K_PRE : r.done && v.railT > .3 ? K_FIN : K_RAIL; if (k === K_FIN) sub = r.place; }
+    else if (r.drop) k = K_DROP;
+    else if (r.poseI >= 0 && r.poseT < T.hold && (left > T.early || r.poseT < T.late)) { k = K_TRICK; sub = v.trickN; }
+    else if (r.flipping && fw > 0) k = K_FLIP;
+    else if (r.wind) k = K_SAIL;
+    else if (r.lowG > 0) k = K_DRIFT;
+    const enter = k !== v.key || sub !== v.sub;
+    if (enter && k === K_FIN) v.finT = t;
+    /* side: off the rail it eases round to upright; on a rail it follows the rail exactly */
+    const side0 = v.side, sideTo = r.mode === "air" || ride ? 1 : r.side;
+    if (modeChange) v.easeSide = true;
+    if (snap) { v.side = sideTo; v.easeSide = false; }
+    else if (v.easeSide) { v.side += (sideTo - v.side) * (1 - Math.exp(-A.side * dt)); if (Math.abs(sideTo - v.side) < .01) v.easeSide = false; }
+    else v.side = sideTo;
+    /* take-off: on a jump (or a spring pad), and off the end of the rail without one */
+    const spring = F[E_USE] && v.useK === "spring";
+    if ((F[E_JUMP] || spring || (F[E_LAUNCH] && v.mode === "rail")) && airy(k)) { v.toT = t; v.toC = vP[BALL] < .3 ? (F[E_JUMP] || spring ? A.jump.crouch : A.jump.launch) : 0; }
+    /* springs: the hip on the rail (load = speed * turn rate, from the rail's curvature), the duck, the balloon's pendulum */
+    let eq = 0;
+    if ((r.mode === "rail" || (ride && r.sc.k === "comet")) && r.mode === v.pm) {
+      const sp = r.mode === "rail" ? r.v : Math.hypot(r.vx, r.vy);
+      eq = A.hip.gain * clamp(sp * SIM.wrap(r.base - v.pb) / SIM.DT * r.side / SIM.C.GRAV, A.hip.lo, A.hip.hi);
+    }
+    { const Hp = A.hip, wv = TAU * Hp.hz, z = RM ? 1 : Hp.damp, n = Math.ceil(wv * dt / .3), h = dt / n;
+      for (let j = 0; j < n; j++) { v.sv += (-wv * wv * (v.sy - eq) - 2 * z * wv * v.sv) * h; v.sy += v.sv * h; }
+      if (v.sy > Hp.max) { v.sy = Hp.max; v.sv = Math.min(0, v.sv); } else if (v.sy < -Hp.max) { v.sy = -Hp.max; v.sv = Math.max(0, v.sv); } }
+    { const dk = r.mode === "rail" && !r.done ? duckTarget(r) : 0;
+      if (dk >= v.dk) { v.dk += (dk - v.dk) * (1 - Math.exp(-A.blend.duck * dt)); v.dkv = 0; }
+      else if (RM) v.dk += (dk - v.dk) * (1 - Math.exp(-A.blend.duck * dt));
+      else { const wv = TAU * A.hip.hz, z = A.hip.damp, n = Math.ceil(wv * dt / .3), h = dt / n; for (let j = 0; j < n; j++) { v.dkv += (-wv * wv * (v.dk - dk) - 2 * z * wv * v.dkv) * h; v.dk += v.dkv * h; } } }
+    if (k === K_HANG) {
+      const Hg = A.hang;
+      if (enter) { v.ha = 0; v.hav = -Hg.kick; v.hl = 0; v.hlv = 0; }
+      const w1 = TAU * Hg.hz, w2 = TAU * Hg.legHz, z1 = RM ? 1 : Hg.damp, z2 = RM ? 1 : .5, n = Math.ceil(w2 * dt / .3), h = dt / n;
+      for (let j = 0; j < n; j++) {
+        v.hav += (-w1 * w1 * (v.ha - Hg.trail) - 2 * z1 * w1 * v.hav) * h; v.ha += v.hav * h;
+        v.hlv += (-w2 * w2 * (v.hl - v.ha - Hg.legTrail) - 2 * z2 * w2 * v.hlv) * h; v.hl += v.hlv * h;
+      }
+    }
+    /* the target */
+    v.lift = 0; way = 0;
+    switch (k) {
+      case K_PRE: posePre(r, v, vT); break;
+      case K_RAIL: poseRail(r, v, vT); break;
+      case K_FIN: poseFinish(r, v, vT); break;
+      case K_DROP: poseDrop(v, vT); break;
+      case K_TRICK: poseAir(v, vT, upc, left); poseTrick(r, vT); break;
+      case K_FLIP: poseAir(v, vT, upc, left); poseFlip(v, vT, fw); break;
+      case K_SAIL: poseSail(v, vT); break;
+      case K_DRIFT: poseDrift(v, vT); break;
+      case K_SLING: poseSling(r, v, vT); break;
+      case K_LOAD: copyPose(vT, BALL_AIR); vT[ROT] = -A.cannon.spin * r.sc.t; break;
+      case K_SHOT: poseShot(r, v, vT); break;
+      case K_HANG: poseHang(v, vT); break;
+      case K_DIVE: poseDive(v, vT); break;
+      case K_COMET: poseComet(r, v, vT); break;
+      default: poseAir(v, vT, upc, left);
+    }
+    if (k !== K_HANG) jolt(v, vT);
+    /* the drawn pose: on a change of state the offset to the new target is kept and decays. A hand's offset is kept
+       round its shoulder (turn and reach), so a blending arm swings past the shoulder instead of folding through it */
+    if (snap) { copyPose(vP, vT); vO.fill(0); vV.fill(0); v.rate = v.hand = v.rotRate = A.blend.grind; }
+    else {
+      if (enter) {
+        v.rate = rateOf(k, v.key); v.hand = Math.min(v.rate, A.hands.cap); v.rotRate = v.rate;
+        for (let i = 0; i < NP; i++) vO[i] = vP[i] - vT[i];
+        vO[ROT] = wrapPi(vP[ROT] - vT[ROT]);
+        for (let i = H1; i <= H2; i += 2) { const pa = polarA(vP, i), pd = polarD, ta = polarA(vT, i); vO[i] = wrapPi(pa - ta); vO[i + 1] = pd - polarD; }
+      } else if (way !== v.way) {
+        /* a blend inside the state now sends a hand the other way round: the jump is kept as an offset, like a change of state */
+        for (let i = H1; i <= H2; i += 2) { const ta = polarA(vT, i); vO[i] += wrapPi(v.th[i - H1] - ta); vO[i + 1] += v.th[i - H1 + 1] - polarD; }
+      }
+      const wv = v.hand * A.hands.spring, z = A.hands.damp, n = Math.ceil(wv * dt / .3), h = dt / n;
+      for (let i = 0; i < NP; i++) {
+        if (SPR[i] && !RM) for (let j = 0; j < n; j++) { vV[i] += (-wv * wv * vO[i] - 2 * z * wv * vV[i]) * h; vO[i] += vV[i] * h; }
+        else vO[i] *= Math.exp(-dt * (i === ROT ? v.rotRate : SPR[i] ? v.hand : v.rate * LEAD[i]));
+      }
+    }
+    v.way = way; for (let i = H1; i <= H2; i += 2) { v.th[i - H1] = polarA(vT, i); v.th[i - H1 + 1] = polarD; }
+    for (let i = 0; i < NP; i++) vP[i] = vT[i] + vO[i];
+    for (let i = H1; i <= H2; i += 2) {
+      const a = polarA(vT, i) + vO[i], d = Math.max(.02, polarD + vO[i + 1]);
+      vP[i] = vP[NECK] + (vP[HIP] - vP[NECK]) * .1 + d * Math.cos(a); vP[i + 1] = vP[NECK + 1] + (vP[HIP + 1] - vP[NECK + 1]) * .1 + d * Math.sin(a);
+    }
+    /* head lag: the head trails changes in vertical speed */
+    const dvy = snap ? 0 : clamp(up - v.lastUp, -1.5, 1.5); v.lastUp = up;
+    if (!RM && !snap) {
+      const Hd = A.head, wv = TAU * Hd.hz, n = Math.ceil(wv * dt / .3), h = dt / n;
+      v.hv -= dvy * Hd.kick;
+      for (let j = 0; j < n; j++) { v.hv += (-wv * wv * v.hy - 2 * Hd.damp * wv * v.hv) * h; v.hy += v.hv * h; }
+      if (v.hy > Hd.max) { v.hy = Hd.max; v.hv = 0; } else if (v.hy < -Hd.max) { v.hy = -Hd.max; v.hv = 0; }
+    }
+    copyPose(p, vP);
+    /* take-off: a quick dip toward the crouch, which the extension then springs out of */
+    const tj = t - v.toT, J = A.jump;
+    if (v.toC > 0 && tj < J.dip + J.out) {
+      const c = v.toC * (tj < J.dip ? smooth(tj / J.dip) : 1 - smooth((tj - J.dip) / J.out)), sx = p[NECK] + (p[HIP] - p[NECK]) * .1, sy = p[NECK + 1] + (p[HIP + 1] - p[NECK + 1]) * .1;
+      for (let i = 0; i < H1; i++) p[i] += (POSE.coil[i] - p[i]) * c;
+      const dx = p[NECK] + (p[HIP] - p[NECK]) * .1 - sx, dy = p[NECK + 1] + (p[HIP + 1] - p[NECK + 1]) * .1 - sy;
+      p[H1] += dx; p[H1 + 1] += dy; p[H2] += dx; p[H2 + 1] += dy; turnArm(p, H1, -J.swing * c); turnArm(p, H2, -J.swing * c);
+    }
+    p[HEAD + 1] += RM ? 0 : v.hy;
+    bones(p);
+    /* a landing that comes in tilted: SIM sets heading and flip straight at once, so the drawn tilt is kept and eases
+       out, turning about the same points SIM's do (the feet for the heading, the hitbox centre for the flip). Under the
+       rail the side mirrors the turn */
+    if (modeChange && side0 * sideTo > 0) { v.lb = wrapPi((side0 < 0 ? -1 : 1) * (v.ab - v.b)); v.lr = wrapPi(v.ar - v.r); }
+    else { const d = Math.exp(-A.lean * dt); v.lb *= d; v.lr *= d; }
+    if (Math.abs(v.lr) > 1e-4) turnAll(p, 0, HB / U / (1 + p[STR]), v.lr);
+    if (Math.abs(v.lb) > 1e-4) turnAll(p, 0, 0, v.lb);
+    if (r.mode === "rail") lockFeet(r, v, p);
+    if (v.lift) for (let i = 1; i < 14; i += 2) p[i] += v.lift;
+    /* for the next frame */
+    v.ab = v.b; v.ar = v.r; v.mode = r.mode; v.key = k; v.sub = sub;
+    v.ta = k === K_LOAD ? -9 : r.mode === "air" || ride && r.sc.k !== "sling" && r.sc.k !== "comet" ? Math.atan2(-r.vy, r.vx) - v.b - v.r : 0;
+  }
+
+  /* ---- drawing ---- */
+  const BODY_RIM = "rgba(255,255,255,.22)";   /* shkr's light rim on the head and the ball */
+  /* two-bone IK, added to the current path. dir 1: the joint bulges forward (knee); -1: back (elbow); values between swing it through */
+  function ik(ax, ay, bx, by, l1, l2, dir) {
+    let dx = bx - ax, dy = by - ay, d = Math.hypot(dx, dy); const m = l1 + l2 - .002;
+    if (d > m) { dx *= m / d; dy *= m / d; d = m; } if (d < .02) d = .02;
+    const a = Math.atan2(dy, dx), co = (l1 * l1 + d * d - l2 * l2) / (2 * l1 * d), k = Math.acos(Math.max(-1, Math.min(1, co))) * dir;
+    ctx.moveTo(ax, ay); ctx.lineTo(ax + Math.cos(a + k) * l1, ay + Math.sin(a + k) * l1); ctx.lineTo(ax + dx, ay + dy);
+  }
+  /* the same joint, as numbers: o.x, o.y the knee or elbow, o.ex, o.ey the end */
+  function bend(ax, ay, bx, by, l1, l2, dir, o) {
+    let dx = bx - ax, dy = by - ay, d = Math.hypot(dx, dy); const m = l1 + l2 - .002;
+    if (d > m) { dx *= m / d; dy *= m / d; d = m; } if (d < .02) d = .02;
+    const a = Math.atan2(dy, dx), co = (l1 * l1 + d * d - l2 * l2) / (2 * l1 * d), k = Math.acos(Math.max(-1, Math.min(1, co))) * dir;
+    o.x = ax + Math.cos(a + k) * l1; o.y = ay + Math.sin(a + k) * l1; o.ex = ax + dx; o.ey = ay + dy;
+    return o;
+  }
+  /* the curled-up racer: a solid ball with the head's rim, three quills turning with the spin and a glint that doesn't,
+     in the rim colour, and (full motion only) a short fading trail. ta: direction of travel (rad), < -2 none */
+  function ballShape(cx, cy, R, m, rot, ta, col, a) {
+    if (!RM && m > .5 && ta > -2) {
+      ctx.strokeStyle = col; ctx.lineCap = "round";
+      const bx = Math.cos(ta), by = Math.sin(ta);
+      for (let i = 1; i <= 3; i++) {
+        ctx.beginPath(); ctx.arc(cx - i * .11 * bx, cy - i * .11 * by, R * (1 - i * .06), ta + Math.PI * .6, ta + Math.PI * 1.4);
+        ctx.globalAlpha = a * (.34 - i * .09) * (m - .5) * 2; ctx.lineWidth = .075 - i * .015; ctx.stroke();
+      }
+    }
+    ctx.globalAlpha = a; ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU); ctx.fillStyle = col; ctx.fill();
+    ctx.globalAlpha = a * m; ctx.lineWidth = 1 / (U * cam.z); ctx.strokeStyle = BODY_RIM; ctx.stroke();
+    ctx.beginPath();
+    for (let i = 0; i < 3; i++) {
+      const q = rot + i * TAU / 3;
+      ctx.moveTo(cx + Math.cos(q) * R * .2, cy + Math.sin(q) * R * .2);
+      ctx.quadraticCurveTo(cx + Math.cos(q + .45) * R * .62, cy + Math.sin(q + .45) * R * .62, cx + Math.cos(q + 1.15) * R * .8, cy + Math.sin(q + 1.15) * R * .8);
+    }
+    ctx.lineWidth = .05; ctx.lineCap = "round"; ctx.stroke();
+    ctx.beginPath(); ctx.arc(cx, cy, R * .78, .3, .95); ctx.lineWidth = .045; ctx.stroke();
+  }
+  /* (x, y): the feet on the rail; base: the rail's heading; rot: SIM's flip, about the hitbox centre; side: 1, or -1
+     hanging under the rail; p: the drawn pose, in col at alpha a; ta: direction of travel for the ball's trail */
+  function drawFigure(x, y, base, rot, side, p, col, a, ta) {
     ctx.save(); ctx.translate(x, y); ctx.rotate(-base); ctx.scale(1, -(Math.abs(side) < 0.12 ? 0.12 : side));
-    if (rot) { ctx.translate(0, 28); ctx.rotate(rot); ctx.translate(0, -28); }
-    ctx.lineJoin = ctx.lineCap = "round"; const f = figure(p);
-    if (!solid) { ctx.strokeStyle = col; ctx.globalAlpha = 0.12 * a; ctx.lineWidth = 22; ctx.stroke(f.path); ctx.globalAlpha = 0.2 * a; ctx.lineWidth = 14; ctx.stroke(f.path); }
-    ctx.globalAlpha = a; ctx.strokeStyle = col; ctx.lineWidth = 7; ctx.stroke(f.path); ctx.fillStyle = col; ctx.beginPath(); ctx.arc(f.x, f.y, 9.5, 0, TAU); ctx.fill();
-    if (!solid) { ctx.strokeStyle = pale; ctx.lineWidth = 2.4; ctx.stroke(f.path); ctx.fillStyle = pale; ctx.beginPath(); ctx.arc(f.x + 1.5, f.y + 1.5, 4.4, 0, TAU); ctx.fill(); }
+    if (rot) { ctx.translate(0, HB); ctx.rotate(rot); ctx.translate(0, -HB); }
+    const st = p[STR], m = p[BALL], hx = p[HIP], hy = p[HIP + 1], nx = p[NECK], ny = p[NECK + 1], cx = (hx + nx) / 2, cy = (hy + ny) / 2;
+    ctx.scale(U, U); ctx.scale(1 - st * .5, 1 + st);
+    ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.strokeStyle = ctx.fillStyle = col; ctx.globalAlpha = a;
+    if (m < .97) {
+      ctx.save();
+      if (p[ROT]) { ctx.translate(cx, cy); ctx.rotate(p[ROT]); ctx.translate(-cx, -cy); }
+      /* far arm, far leg, near leg, near arm; then the torso; then the head with a 1 px light rim */
+      const shx = nx + (hx - nx) * .1, shy = ny + (hy - ny) * .1;
+      ctx.beginPath();
+      ik(shx, shy, p[H2], p[H2 + 1], .3, .3, p[ED]); ik(hx, hy, p[F2], p[F2 + 1], .44, .44, p[KD]);
+      ik(hx, hy, p[F1], p[F1 + 1], .44, .44, p[KD]); ik(shx, shy, p[H1], p[H1 + 1], .3, .3, p[ED]);
+      ctx.lineWidth = .132; ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(hx, hy); ctx.lineTo(nx, ny); ctx.lineWidth = .172; ctx.stroke();
+      ctx.beginPath(); ctx.arc(p[HEAD], p[HEAD + 1], .22, 0, TAU); ctx.fill();
+      ctx.globalAlpha = a * (1 - m); ctx.lineWidth = 1 / (U * cam.z); ctx.strokeStyle = BODY_RIM; ctx.stroke();
+      ctx.restore();
+    }
+    if (m > .03) ballShape(cx, cy, ANIM.ball.r * smooth((m - .15) / .7), m, p[ROT], ta, col, a);
     ctx.restore(); ctx.globalAlpha = 1;
   }
 
   /* ---------------- racers ---------------- */
   function seen(r) { return V[r.id]; }
-  function snap() { if (!w) return; for (const r of w.racers) { const v = V[r.id]; v.px = r.x; v.py = r.y; v.pb = r.base; v.pr = r.rot; } }
+  function snap() { if (!w) return; for (const r of w.racers) { const v = V[r.id]; v.px = r.x; v.py = r.y; v.pb = r.base; v.pr = r.rot; v.ps = r.s; v.pp = r.p; v.pm = r.mode; } }
   function settle(alpha) {
     for (const r of w.racers) {
-      const v = V[r.id], far = Math.hypot(r.x - v.px, r.y - v.py) > 120;
-      v.x = far ? r.x : v.px + (r.x - v.px) * alpha; v.y = far ? r.y : v.py + (r.y - v.py) * alpha; v.b = v.pb + SIM.wrap(r.base - v.pb) * alpha; v.r = Math.abs(r.rot - v.pr) > 2 ? r.rot : v.pr + (r.rot - v.pr) * alpha;
+      /* across a change of mode (a landing) heading and flip are not blended: the pose makes up the difference */
+      const v = V[r.id], far = Math.hypot(r.x - v.px, r.y - v.py) > 120, jump = r.mode !== v.pm;
+      v.x = far ? r.x : v.px + (r.x - v.px) * alpha; v.y = far ? r.y : v.py + (r.y - v.py) * alpha;
+      v.b = jump ? r.base : v.pb + SIM.wrap(r.base - v.pb) * alpha; v.r = jump || Math.abs(r.rot - v.pr) > 2 ? r.rot : v.pr + (r.rot - v.pr) * alpha;
+      v.s = r.p === v.pp && !jump ? v.ps + (r.s - v.ps) * alpha : r.s;
       if (far && v.trail.length) v.trail.length = 0;
-      v.side = r.mode === "air" || r.mode === "ride" ? 1 : r.side;
     }
   }
   function drawTrail(r, v) {
@@ -1909,15 +2601,20 @@ var RENDER = (function () {
   function drawRacer(r) {
     const v = seen(r); if (r.mode === "dead") return;
     drawTrail(r, v);
-    const x = v.x, y = v.y, lit = r.lit > 0, mx = x - Math.sin(v.b) * 28 * v.side, my = y - Math.cos(v.b) * 28 * v.side, col = BODY[r.id];
-    if (lit && !RM) for (const g of v.ghosts) drawFigure(g.x, g.y, g.b, g.r, g.side, g.p, "#8FE9FF", "#fff", 0.16 * g.a, true);
-    if (lit) { electricRail(r); halo(mx, my, 110, "#7FE3FF", 0.3); }
-    halo(mx, my, 62, col, 0.3);
+    const x = v.x, y = v.y, lit = r.lit > 0, mx = x - Math.sin(v.b) * HB * v.side, my = y - Math.cos(v.b) * HB * v.side, col = BODY[r.id];
+    /* Grinding Lightning: after-images of the flat body, oldest first */
+    if (lit && !RM) for (let i = 0; i < v.gh.length; i++) { const g = v.gh[(v.gi + i) % v.gh.length]; if (g.on) drawFigure(g.x, g.y, g.b, g.r, g.side, g.p, "#8FE9FF", 0.16 * g.a, -9); }
+    if (lit) electricRail(r);
     if (r.mode === "ride" && r.sc.k === "balloon" && !r.sc.shot) { ctx.save(); ctx.translate(x, y); ctx.beginPath(); ctx.moveTo(0, -66); ctx.lineTo(0, -92); glow("#FFE1F2", 3); drawBalloon(0, -134, 1); ctx.restore(); }
     if (r.mode === "ride" && r.sc.k === "comet") { ctx.save(); ctx.translate(x, y); ctx.rotate(-v.b); drawComet(1.1, 1); ctx.restore(); }
     const blink = r.invul > 0 && r.assist > 0 && Math.floor(time * 14) % 2 ? 0.35 : 1;
-    drawFigure(x, y, v.b, v.r, v.side, v.pose, col, PALE[r.id], blink);
-    if (lit) for (let i = 0; i < (RM ? 1 : 3); i++) { const a = Math.random() * TAU, R = 26 + Math.random() * 26; ctx.beginPath(); ctx.moveTo(mx + Math.cos(a) * 12, my + Math.sin(a) * 12); ctx.lineTo(mx + Math.cos(a + 0.5) * R * 0.7, my + Math.sin(a + 0.5) * R * 0.7); ctx.lineTo(mx + Math.cos(a + 0.2) * R, my + Math.sin(a + 0.2) * R); glow("#CFF6FF", 2.4, 0.85); }
+    drawFigure(x, y, v.b, v.r, v.side, v.dP, col, blink, v.ta);
+    if (lit) {
+      /* small arcs crackling off the body: one plain stroke */
+      ctx.beginPath();
+      for (let i = 0; i < (RM ? 1 : 3); i++) { const a = Math.random() * TAU, R = 26 + Math.random() * 26; ctx.moveTo(mx + Math.cos(a) * 12, my + Math.sin(a) * 12); ctx.lineTo(mx + Math.cos(a + 0.5) * R * 0.7, my + Math.sin(a + 0.5) * R * 0.7); ctx.lineTo(mx + Math.cos(a + 0.2) * R, my + Math.sin(a + 0.2) * R); }
+      ctx.lineJoin = ctx.lineCap = "round"; ctx.strokeStyle = "#CFF6FF"; ctx.lineWidth = 2.4; ctx.globalAlpha = 0.85; ctx.stroke(); ctx.globalAlpha = 1;
+    }
     if (r.shield) { ctx.beginPath(); ctx.arc(mx, my, 46 + 2 * Math.sin(time * 5), 0, TAU); ctx.fillStyle = rgba(HAZ.bubble.col, 0.13); ctx.fill(); glow(HAZ.bubble.col, 3.5, 0.95); }
     if (r.star) { ctx.save(); ctx.translate(mx, my - 62); starPath(13, 5.6, 5, time * 3); ctx.fillStyle = HAZ.star.col; ctx.fill(); glow("#FFF2B0", 2); ctx.restore(); }
     if (r.lowG > 0) { ctx.beginPath(); ctx.ellipse(mx, my, 52, 16, time * 2, 0, TAU); glow("#8E74FF", 3, 0.9); }
@@ -1929,12 +2626,18 @@ var RENDER = (function () {
     for (let s = Math.max(0, r.s - 340); s < Math.min(P.len, r.s + 150); s += 14) { SIM.at(w, P, s, O); const j = (Math.random() - 0.5) * 9; const x = O.x - Math.sin(O.H) * j, y = O.y - Math.cos(O.H) * j; if (pen) p.lineTo(x, y); else { p.moveTo(x, y); pen = true; } }
     neon(p, "#49D6FF", "#FFFFFF", 5, 0.9);
   }
-  function stepRacers(dt) {
+  function ghostsOff(v) { for (const g of v.gh) g.on = false; }
+  /* dt moves the trail, sparks and after-images; adt is the pose clock, which also runs through the countdown */
+  function stepRacers(dt, adt) {
     for (const r of w.racers) {
-      const v = seen(r); if (r.mode === "dead") { v.trail.length = 0; v.ghosts.length = 0; continue; }
-      v.pose = v.pose ? mix(v.pose, wantPose(r), 1 - Math.exp(-(r.poseT < 0.3 && r.poseI >= 0 ? 26 : 16) * dt)) : wantPose(r).slice();
+      const v = seen(r); if (r.mode === "dead") { v.trail.length = 0; ghostsOff(v); v.mode = "dead"; continue; }
+      animate(r, v, adt);
       v.trail.push([v.x - Math.sin(v.b) * 12 * v.side, v.y - Math.cos(v.b) * 12 * v.side]); if (v.trail.length > (r.lit > 0 ? 34 : 22)) v.trail.splice(0, v.trail.length - (r.lit > 0 ? 34 : 22));
-      v.tick += dt; if (r.lit > 0) { if (v.tick > 0.045) { v.tick = 0; v.ghosts.push({ x: v.x, y: v.y, b: v.b, r: v.r, side: v.side, p: v.pose.slice(), a: 1 }); if (v.ghosts.length > 6) v.ghosts.shift(); } for (const g of v.ghosts) g.a *= Math.exp(-4 * dt); } else v.ghosts.length = 0;
+      v.tick += dt;
+      if (r.lit > 0) {
+        if (v.tick > 0.045) { v.tick = 0; const g = v.gh[v.gi]; v.gi = (v.gi + 1) % v.gh.length; g.on = true; g.x = v.x; g.y = v.y; g.b = v.b; g.r = v.r; g.side = v.side; g.a = 1; copyPose(g.p, v.dP); }
+        for (const g of v.gh) g.a *= Math.exp(-4 * dt);
+      } else ghostsOff(v);
       /* sparks under the feet, in the rail's colour */
       if (r.mode === "rail" && r.v > 150 && Math.abs(v.x - cam.x) < 2200) {
         v.spark += dt * (r.id ? 14 : 34) * clamp(r.v / 800, 0.2, 1.6) * (RM ? 0.3 : 1);
@@ -1943,17 +2646,33 @@ var RENDER = (function () {
       if (r.mode === "ride" && !RM) puff(v.x, v.y - 20, { col: HAZ[r.sc.k].col, life: 0.4, sz: 16, vx: (Math.random() - 0.5) * 80, vy: (Math.random() - 0.5) * 80 });
     }
   }
+  /* the body breaks where it was drawn (flip, side and feet included): two pieces a limb, the torso, the head, each
+     flying out from the body's middle on top of the impact, spinning and fading */
+  const BA = { x: 0, y: 0 }, BB = { x: 0, y: 0 }, BC = { x: 0, y: 0 }, BJ = { x: 0, y: 0, ex: 0, ey: 0 };
   function breakUp(r, e) {
-    const col = BODY[r.id], v = V[r.id], f = v.pose || POSE.stand;
-    const seg = [[f[0], f[1], f[2], f[3]], [f[2], f[3], f[4], f[5]], [f[2], f[3], f[6], f[7]], [f[0], f[1], f[8], f[9]], [f[0], f[1], f[10], f[11]]];
-    const turn = function (x, y) { const a = r.base, c = Math.cos(a), s = Math.sin(a); return [r.x + x * c - y * s, r.y - x * s - y * c]; };
-    seg.forEach(function (q) { const a = turn(q[0], q[1]), b = turn(q[2], q[3]), x = (a[0] + b[0]) / 2, y = (a[1] + b[1]) / 2; bits.push({ x: x, y: y, hx: (b[0] - a[0]) / 2, hy: (b[1] - a[1]) / 2, vx: e.vx * 0.45 + (Math.random() - 0.5) * 520, vy: e.vy * 0.35 - 160 - Math.random() * 380, a: 0, va: (Math.random() - 0.5) * 18, t: 0, col: col }); });
-    const h = turn(f[2], f[3] + 10); bits.push({ x: h[0], y: h[1], head: true, vx: e.vx * 0.5 + (Math.random() - 0.5) * 360, vy: e.vy * 0.4 - 420, a: 0, va: 8, t: 0, col: col });
+    const col = BODY[r.id], v = V[r.id], p = v.dP, lw = .132 * U, tw2 = .172 * U;
+    const hx = p[HIP], hy = p[HIP + 1], nx = p[NECK], ny = p[NECK + 1], sx = nx + (hx - nx) * .1, sy = ny + (hy - ny) * .1;
+    toWorld(v, p, (hx + nx) / 2, (hy + ny) / 2, BC);
+    const fly = function (x, y) { const dx = x - BC.x, dy = y - BC.y, d = Math.hypot(dx, dy) || 1, sp = 140 + Math.random() * 260; return [dx / d * sp, dy / d * sp]; };
+    const piece = function (ax, ay, bx, by, wd) {
+      toWorld(v, p, ax, ay, BA); toWorld(v, p, bx, by, BB);
+      const x = (BA.x + BB.x) / 2, y = (BA.y + BB.y) / 2, f = fly(x, y);
+      bits.push({ x: x, y: y, hx: (BB.x - BA.x) / 2, hy: (BB.y - BA.y) / 2, wd: wd, vx: f[0] + e.vx * 0.45, vy: f[1] + e.vy * 0.35 - 160 - Math.random() * 260, a: 0, va: (Math.random() - 0.5) * 18, t: 0, col: col });
+    };
+    const limb = function (ax, ay, bx, by, l, dir) { bend(ax, ay, bx, by, l, l, dir, BJ); const jx = BJ.x, jy = BJ.y, ex = BJ.ex, ey = BJ.ey; piece(ax, ay, jx, jy, lw); piece(jx, jy, ex, ey, lw); };
+    limb(sx, sy, p[H2], p[H2 + 1], .3, p[ED]); limb(hx, hy, p[F2], p[F2 + 1], .44, p[KD]); limb(hx, hy, p[F1], p[F1 + 1], .44, p[KD]); limb(sx, sy, p[H1], p[H1 + 1], .3, p[ED]);
+    piece(hx, hy, nx, ny, tw2);
+    toWorld(v, p, p[HEAD], p[HEAD + 1], BA); const f = fly(BA.x, BA.y);
+    bits.push({ x: BA.x, y: BA.y, head: true, R: .22 * U, vx: f[0] * 0.8 + e.vx * 0.5, vy: f[1] * 0.8 + e.vy * 0.4 - 380, a: 0, va: 8, t: 0, col: col });
     burst(r.x, r.y - 24, 34, [col, "#FFFFFF", col], 460, { vx: e.vx * 0.3, vy: -80, life: 0.8, sz: 14 }); ring(r.x, r.y - 24, col, 120);
   }
   function drawBits(dt) {
     ctx.lineCap = "round"; bits = bits.filter(function (b) { return b.t < 1.3; });
-    for (const b of bits) { b.t += dt; b.vy += 1300 * dt; b.x += b.vx * dt; b.y += b.vy * dt; b.a += b.va * dt; ctx.globalAlpha = clamp((1.3 - b.t) * 2, 0, 1); ctx.fillStyle = ctx.strokeStyle = b.col; if (b.head) { ctx.beginPath(); ctx.arc(b.x, b.y, 10, 0, TAU); ctx.fill(); continue; } const c = Math.cos(b.a), s = Math.sin(b.a), x = b.hx * c - b.hy * s, y = b.hx * s + b.hy * c; ctx.lineWidth = 7; ctx.beginPath(); ctx.moveTo(b.x - x, b.y - y); ctx.lineTo(b.x + x, b.y + y); ctx.stroke(); }
+    for (const b of bits) {
+      b.t += dt; b.vy += 1300 * dt; b.x += b.vx * dt; b.y += b.vy * dt; b.a += b.va * dt; ctx.globalAlpha = clamp((1.3 - b.t) * 2, 0, 1); ctx.fillStyle = ctx.strokeStyle = b.col;
+      if (b.head) { ctx.beginPath(); ctx.arc(b.x, b.y, b.R, 0, TAU); ctx.fill(); continue; }
+      const c = Math.cos(b.a), s = Math.sin(b.a), x = b.hx * c - b.hy * s, y = b.hx * s + b.hy * c; ctx.lineWidth = b.wd; ctx.beginPath(); ctx.moveTo(b.x - x, b.y - y); ctx.lineTo(b.x + x, b.y + y); ctx.stroke();
+    }
     ctx.globalAlpha = 1;
   }
 
@@ -1961,6 +2680,7 @@ var RENDER = (function () {
   function shake(n) { if (shakeOn && !RM) cam.shake = Math.max(cam.shake, n); }
   function pop(txt, col, big, sub) { pops = pops.filter(function (p) { return p.big !== big; }); pops.push({ txt: txt, col: col, big: big, sub: sub, t: 0 }); }
   function event(e) {
+    cue(e);
     const r = w.racers[e.r], me = e.r === 0, near = Math.abs(e.x - cam.x) < 2400; if (!near && !me) return;
     switch (e.k) {
       case "jump": burst(e.x, e.y, me ? 8 : 4, RAIL[e.r], 150, { life: 0.35, sz: 9 }); break;
@@ -2038,9 +2758,10 @@ var RENDER = (function () {
   }
 
   /* ---------------- a frame ---------------- */
-  function setWorld(world, isNight) { w = world; night = isNight; skyKey = ""; cam.snap = true; cam.sig = 0; cam.shake = 0; bits = []; pops = []; for (const p of part) p.on = false; V = [0, 1, 2].map(function (i) { const r = w.racers[i]; return { x: r.x, y: r.y, b: 0, r: 0, side: 1, px: r.x, py: r.y, pb: r.base, pr: 0, pose: null, trail: [], ghosts: [], spark: 0, tick: 0 }; }); }
+  function setWorld(world, isNight) { w = world; night = isNight; skyKey = ""; cam.snap = true; cam.sig = 0; cam.shake = 0; bits = []; pops = []; for (const p of part) p.on = false; V = [0, 1, 2].map(function (i) { return seenState(w.racers[i]); }); }
+  /* opt.adt: the stickmen's pose clock, which runs on through the countdown while everything else holds still */
   function frame(alpha, dt, opt) {
-    if (!sprites) makeSprites(); time += dt; shakeOn = opt.shake; paintSky(); settle(alpha); moveCam(dt); stepRacers(dt); stepParts(dt);
+    if (!sprites) makeSprites(); time += dt; shakeOn = opt.shake; paintSky(); settle(alpha); moveCam(dt); stepRacers(dt, opt.adt === undefined ? dt : opt.adt); stepParts(dt);
     drawSky(cam.x, cam.y); speedLines();
     const j = cam.shake > 0.2 ? cam.shake : 0, jx = j ? (Math.random() - 0.5) * j : 0, jy = j ? (Math.random() - 0.5) * j : 0, z = cam.z;
     ctx.setTransform(z * dpr, 0, 0, z * dpr, (W / 2 - cam.x * z + jx) * dpr, (H / 2 - cam.y * z + jy) * dpr);
@@ -2358,7 +3079,7 @@ var RENDER = (function () {
       w.ev.length = 0;
       if (G.mode === "play" && w.racers[0].done) finish();
     }
-    RENDER.frame(G.paused ? 1 : G.acc / SIM.DT, moving, { shake: S.shake });
+    RENDER.frame(G.paused ? 1 : G.acc / SIM.DT, moving, { shake: S.shake, adt: G.cd ? dt : moving });
     if (!G.paused) { paintHud(); lightPads(); }
     /* drop resolution once if the device cannot hold 60 fps */
     if (G.mode === "play" && !G.paused && !lowQ) { slow = dt > 0.024 ? slow + 1 : Math.max(0, slow - 0.25); if (slow > 70) { lowQ = true; RENDER.setQuality(0.7); } }
