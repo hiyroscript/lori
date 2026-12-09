@@ -1758,8 +1758,9 @@ var SIM = (function () {
 <script>
 /* ============================================================================
    RENDER — everything on the canvas: sky, neon rails, racers, hazards, obstacles
-   and effects. Glows are layered translucent strokes and pre-drawn sprites, never
-   shadowBlur, so phones keep up.
+   and effects. Glows are layered translucent strokes and pre-drawn sprites, so
+   phones keep up; the one shadowBlur is the racers' own glow (at most three a
+   frame, see AURA), and it is dropped once the quality has been lowered.
    ========================================================================== */
 var RENDER = (function () {
   "use strict";
@@ -1992,28 +1993,26 @@ var RENDER = (function () {
   function drawBalloon(x, y, al) { const c = HAZ.balloon.col; halo(x, y, 90, c, 0.4); ctx.beginPath(); ctx.ellipse(x, y, 34, 42, 0, 0, TAU); ctx.fillStyle = rgba(c, 0.55); ctx.fill(); glow(c, 5, al); ctx.beginPath(); ctx.arc(x - 10, y - 14, 10, -2.6, -1.4); glow("#FFFFFF", 4, al); }
   function drawComet(s, al) { const c = HAZ.comet.col; ctx.save(); ctx.scale(s, s); halo(0, 0, 100, c, 0.55); for (let i = 0; i < 5; i++) { ctx.beginPath(); ctx.moveTo(-10, (i - 2) * 9); ctx.lineTo(-90 - 26 * Math.sin(time * 12 + i * 2), (i - 2) * 12); glow(c, 6, al * 0.6); } starPath(30, 22, 7, time * 3); ctx.fillStyle = "#FFF1E2"; ctx.fill(); glow(c, 6, al); ctx.restore(); }
 
-  /* ---------------- obstacles: solid black, a thin pale rim ---------------- */
-  /* the rim is a pale tint of its rail's colour, so it is plain whose it is */
-  const RIM = ["238,226,255", "255,190,196", "255,214,160"]; let rim = RIM[0], rimA = 1;
-  function black() { ctx.fillStyle = "#000"; ctx.strokeStyle = "rgba(" + rim + "," + 0.18 * rimA + ")"; ctx.lineWidth = 11; ctx.stroke(); ctx.strokeStyle = "rgba(" + rim + "," + rimA + ")"; ctx.lineWidth = 4.6; ctx.stroke(); ctx.fill(); }
+  /* ---------------- obstacles: plain solid black silhouettes, no rim ---------------- */
+  function black() { ctx.fillStyle = "#000"; ctx.fill(); }
   function sawPath(R, n, rot) { ctx.beginPath(); for (let i = 0; i < n; i++) { const a = rot + i * TAU / n, b = a + TAU / n; ctx.lineTo(Math.cos(a) * R * 0.82, Math.sin(a) * R * 0.82); ctx.quadraticCurveTo(Math.cos(a + (b - a) * 0.45) * R * 0.86, Math.sin(a + (b - a) * 0.45) * R * 0.86, Math.cos(a + (b - a) * 0.78) * R * 1.08, Math.sin(a + (b - a) * 0.78) * R * 1.08); } ctx.closePath(); }
-  function drawObstacle(o, mine) {
-    if (o.st.gone) return; rimA = mine ? 0.95 : 0.8; rim = RIM[o.r]; ctx.save(); ctx.lineJoin = "round";
-    if (o.k === "gsaw") { ctx.translate(o.x, o.y); sawPath(o.R, 16, -time * 1.8); black(); ctx.beginPath(); ctx.arc(0, 0, o.R * 0.2, 0, TAU); ctx.strokeStyle = "rgba(" + rim + ",.5)"; ctx.lineWidth = 2; ctx.stroke(); ctx.restore(); return; }
+  function drawObstacle(o) {
+    if (o.st.gone) return; ctx.save(); ctx.lineJoin = "round";
+    if (o.k === "gsaw") { ctx.translate(o.x, o.y); sawPath(o.R, 16, -time * 1.8); black(); ctx.restore(); return; }
     if (o.k === "arcs") { ctx.translate(o.x, o.y); for (let k = 0; k < 2; k++) { const a = w.t * 1.5 + k * Math.PI; ctx.beginPath(); ctx.arc(0, 0, o.R + 13, a - 0.62, a + 0.62); ctx.arc(0, 0, o.R - 13, a + 0.62, a - 0.62, true); ctx.closePath(); black(); } ctx.restore(); return; }
-    if (o.k === "mine") { ctx.translate(o.x, o.y + 8 * Math.sin(w.t * 2 + o.f)); ctx.rotate(Math.sin(time + o.f) * 0.3); starPath(38, 25, 9, 0); black(); ctx.beginPath(); ctx.arc(0, 0, 8 + 2 * Math.sin(time * 6), 0, TAU); ctx.strokeStyle = "rgba(" + rim + ",.8)"; ctx.lineWidth = 2; ctx.stroke(); ctx.restore(); return; }
+    if (o.k === "mine") { ctx.translate(o.x, o.y + 8 * Math.sin(w.t * 2 + o.f)); ctx.rotate(Math.sin(time + o.f) * 0.3); starPath(38, 25, 9, 0); black(); ctx.restore(); return; }
     ctx.translate(o.ax, o.ay); ctx.rotate(-o.H); ctx.scale(1, o.side);
     if (o.k === "spike") { ctx.beginPath(); ctx.moveTo(-42, 2); for (let i = 0; i < 3; i++) { ctx.lineTo(-28 + i * 28, i === 1 ? -46 : -36); ctx.lineTo(-14 + i * 28, -4); } ctx.lineTo(42, 2); ctx.closePath(); black(); }
-    else if (o.k === "bar") { ctx.strokeStyle = "rgba(" + rim + "," + 0.7 * rimA + ")"; ctx.lineWidth = 2; ctx.beginPath(); for (const x of [-30, 30]) { ctx.moveTo(x, -120); ctx.lineTo(x, -420); } ctx.stroke(); ctx.beginPath(); ctx.moveTo(-58, -124); ctx.lineTo(58, -124); ctx.lineTo(58, -92); for (let i = 0; i < 5; i++) { ctx.lineTo(46.4 - i * 23.2, -74); ctx.lineTo(34.8 - i * 23.2, -92); } ctx.lineTo(-58, -92); ctx.closePath(); black(); }
+    else if (o.k === "bar") { ctx.strokeStyle = "#000"; ctx.lineWidth = 2; ctx.beginPath(); for (const x of [-30, 30]) { ctx.moveTo(x, -120); ctx.lineTo(x, -420); } ctx.stroke(); ctx.beginPath(); ctx.moveTo(-58, -124); ctx.lineTo(58, -124); ctx.lineTo(58, -92); for (let i = 0; i < 5; i++) { ctx.lineTo(46.4 - i * 23.2, -74); ctx.lineTo(34.8 - i * 23.2, -92); } ctx.lineTo(-58, -92); ctx.closePath(); black(); }
     else if (o.k === "saw") { const z = SIM.obsPos(w, o); ctx.beginPath(); ctx.moveTo(-92, 0); ctx.lineTo(92, 0); ctx.strokeStyle = "#000"; ctx.lineWidth = 5; ctx.stroke(); ctx.translate(z[0], -z[1]); sawPath(32, 11, time * 9); black(); }
-    else if (o.k === "pend") { const z = SIM.obsPos(w, o); ctx.strokeStyle = "rgba(" + rim + "," + 0.8 * rimA + ")"; ctx.lineWidth = 7; ctx.beginPath(); ctx.moveTo(0, -330); ctx.lineTo(z[0], -z[1]); ctx.stroke(); ctx.strokeStyle = "#000"; ctx.lineWidth = 4; ctx.stroke(); ctx.beginPath(); ctx.arc(0, -330, 9, 0, TAU); black(); ctx.translate(z[0], -z[1]); starPath(33, 26, 10, time * 2); black(); }
+    else if (o.k === "pend") { const z = SIM.obsPos(w, o); ctx.strokeStyle = "#000"; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(0, -330); ctx.lineTo(z[0], -z[1]); ctx.stroke(); ctx.beginPath(); ctx.arc(0, -330, 9, 0, TAU); black(); ctx.translate(z[0], -z[1]); starPath(33, 26, 10, time * 2); black(); }
     else if (o.k === "cross") { ctx.translate(0, -6); ctx.rotate(time * 4 + o.f); ctx.beginPath(); for (let i = 0; i < 4; i++) { const a = i * Math.PI / 2; ctx.lineTo(Math.cos(a - 0.5) * 14, Math.sin(a - 0.5) * 14); ctx.lineTo(Math.cos(a - 0.16) * 50, Math.sin(a - 0.16) * 50); ctx.lineTo(Math.cos(a + 0.1) * 58, Math.sin(a + 0.1) * 58); ctx.lineTo(Math.cos(a + 0.5) * 14, Math.sin(a + 0.5) * 14); } ctx.closePath(); black(); }
     else if (o.k === "laser") {
       const on = SIM.LASER(w, o); ctx.beginPath(); ctx.rect(-16, -4, 32, 14); black(); ctx.beginPath(); ctx.rect(-14, -84, 28, 16); black();
-      if (on) { ctx.beginPath(); ctx.rect(-5 - Math.random() * 1.5, -68, 10, 64); black(); } else { ctx.setLineDash([4, 8]); ctx.beginPath(); ctx.moveTo(0, -66); ctx.lineTo(0, -4); ctx.strokeStyle = "rgba(" + rim + ",.4)"; ctx.lineWidth = 2; ctx.stroke(); ctx.setLineDash([]); }
-      ctx.strokeStyle = "rgba(" + rim + "," + 0.4 * rimA + ")"; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(0, -84); ctx.lineTo(0, -300); ctx.stroke();
+      if (on) { ctx.beginPath(); ctx.rect(-5 - Math.random() * 1.5, -68, 10, 64); black(); } else { ctx.setLineDash([4, 8]); ctx.beginPath(); ctx.moveTo(0, -66); ctx.lineTo(0, -4); ctx.strokeStyle = "#000"; ctx.lineWidth = 2; ctx.stroke(); ctx.setLineDash([]); }
+      ctx.strokeStyle = "#000"; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(0, -84); ctx.lineTo(0, -300); ctx.stroke();
     } else if (o.k === "crush") {
-      const c = o.st.c || 0, y = -128 * (1 - Math.max(0, c)) - (c < 0 ? 4 : 0); ctx.strokeStyle = "rgba(" + rim + "," + 0.6 * rimA + ")"; ctx.lineWidth = 2; ctx.beginPath(); for (const x of [-18, 18]) { ctx.moveTo(x, y - 100); ctx.lineTo(x, -460); } ctx.stroke();
+      const c = o.st.c || 0, y = -128 * (1 - Math.max(0, c)) - (c < 0 ? 4 : 0); ctx.strokeStyle = "#000"; ctx.lineWidth = 2; ctx.beginPath(); for (const x of [-18, 18]) { ctx.moveTo(x, y - 100); ctx.lineTo(x, -460); } ctx.stroke();
       ctx.beginPath(); ctx.moveTo(-46, y - 110); ctx.lineTo(46, y - 110); ctx.lineTo(46, y - 12); for (let i = 0; i < 4; i++) { ctx.lineTo(34.5 - i * 23, y + 4); ctx.lineTo(23 - i * 23, y - 12); } ctx.closePath(); black(); ctx.beginPath(); ctx.rect(-50, 8, 100, 22); black();
       if (o.st.go && w.t - o.st.go < 1.3) { ctx.strokeStyle = "rgba(255,255,255," + (0.5 + 0.5 * Math.sin(w.t * 26)) + ")"; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(-46, y - 122); ctx.lineTo(46, y - 122); ctx.stroke(); }
     } else if (o.k === "crumb") { const c = o.st.c || 0, sh = o.st.go ? 1 : 0; for (let i = 0; i < 7; i++) { const d = clamp(c * 1.6 - Math.abs(i - 3) * 0.06, 0, 2); ctx.save(); ctx.translate(-72 + i * 24 + (sh && !d ? Math.sin(w.t * 50 + i) * 1.6 : 0), d * d * 260); ctx.rotate(d * (i - 3) * 0.3); ctx.globalAlpha = Math.max(0, 1 - d * 0.5); ctx.beginPath(); ctx.moveTo(-11, -9); ctx.lineTo(10, -8); ctx.lineTo(12, 9); ctx.lineTo(2, 13 + i % 2 * 5); ctx.lineTo(-12, 8); ctx.closePath(); black(); ctx.restore(); } }
@@ -2022,7 +2021,7 @@ var RENDER = (function () {
   }
 
   /* ---------------- the stickman ----------------
-     The body is shkr's (hiyroscript/shkr, js/render.js, "the stickman"): one flat figure in the racer's colour, no glow.
+     The body is shkr's (hiyroscript/shkr, js/render.js, "the stickman"): one flat figure in the racer's colour, with ltrn's light round it in that colour (see AURA).
      The poses and motions are Lori's own. The animation is view-only: it reads SIM state and the frame time, keeps its own state per racer in V and never writes
      to a racer, so physics, hitboxes and scoring stay as they are. Pose space is shkr's: x forward, y up, origin at the
      feet on the rail, U world units to the unit. Times are seconds, rates 1/s. Every tunable is in ANIM. */
@@ -2707,6 +2706,12 @@ var RENDER = (function () {
 
   /* ---- drawing ---- */
   const BODY_RIM = "rgba(255,255,255,.22)";   /* shkr's light rim on the head and the ball */
+  /* each racer's light, from ltrn (hiyroscript/ltrn, js/render.js, AURA), in the racer's own body colour: a glow hugging
+     the figure and a faint halo behind the middle of its body that slowly breathes (steady under reduced motion).
+     glow: the glow's blur and halo: the halo's radius (pose units, at full breath); haloA: the halo's strength at its
+     centre; hz: breaths a second; breathe: how far a breath swells them */
+  const AURA = { glow: .34, halo: 1.2, haloA: .6, hz: .45, breathe: .18 };
+  function breath() { return RM ? 1 : 1 + AURA.breathe * Math.sin(TAU * AURA.hz * time); }
   /* two-bone IK, added to the current path. dir 1: the joint bulges forward (knee); -1: back (elbow); values between swing it through */
   function ik(ax, ay, bx, by, l1, l2, dir) {
     let dx = bx - ax, dy = by - ay, d = Math.hypot(dx, dy); const m = l1 + l2 - .002;
@@ -2723,8 +2728,9 @@ var RENDER = (function () {
     return o;
   }
   /* the curled-up racer: a solid ball with the head's rim, three quills turning with the spin and a glint that doesn't,
-     in the rim colour, and (full motion only) a short fading trail. ta: direction of travel (rad), < -2 none */
-  function ballShape(cx, cy, R, m, rot, ta, col, a) {
+     in the rim colour, and (full motion only) a short fading trail. ta: direction of travel (rad), < -2 none.
+     blur: the ball's glow (shadowBlur, device px; 0 or none: no glow), on its fill only, not on the trail, quills or glint */
+  function ballShape(cx, cy, R, m, rot, ta, col, a, blur) {
     if (!RM && m > .5 && ta > -2) {
       ctx.strokeStyle = col; ctx.lineCap = "round";
       const bx = Math.cos(ta), by = Math.sin(ta);
@@ -2733,7 +2739,9 @@ var RENDER = (function () {
         ctx.globalAlpha = a * (.34 - i * .09) * (m - .5) * 2; ctx.lineWidth = .075 - i * .015; ctx.stroke();
       }
     }
-    ctx.globalAlpha = a; ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU); ctx.fillStyle = col; ctx.fill();
+    ctx.globalAlpha = a; ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU); ctx.fillStyle = col;
+    if (blur > 0) { ctx.shadowColor = rgba(col, .95); ctx.shadowBlur = blur; }
+    ctx.fill(); ctx.shadowBlur = 0; ctx.shadowColor = "rgba(0,0,0,0)";
     ctx.globalAlpha = a * m; ctx.lineWidth = 1 / (U * cam.z); ctx.strokeStyle = BODY_RIM; ctx.stroke();
     ctx.beginPath();
     for (let i = 0; i < 3; i++) {
@@ -2745,8 +2753,9 @@ var RENDER = (function () {
     ctx.beginPath(); ctx.arc(cx, cy, R * .78, .3, .95); ctx.lineWidth = .045; ctx.stroke();
   }
   /* (x, y): the feet on the rail; base: the rail's heading; rot: SIM's flip, about the hitbox centre; side: 1, or -1
-     hanging under the rail; p: the drawn pose, in col at alpha a; ta: direction of travel for the ball's trail */
-  function drawFigure(x, y, base, rot, side, p, col, a, ta) {
+     hanging under the rail; p: the drawn pose, in col at alpha a; ta: direction of travel for the ball's trail;
+     blur: its glow in col (shadowBlur, device px, see AURA); 0 or none, as for Grinding Lightning's after-images: no glow */
+  function drawFigure(x, y, base, rot, side, p, col, a, ta, blur) {
     ctx.save(); ctx.translate(x, y); ctx.rotate(-base); ctx.scale(1, -(Math.abs(side) < 0.12 ? 0.12 : side));
     if (rot) { ctx.translate(0, HB); ctx.rotate(rot); ctx.translate(0, -HB); }
     const st = p[STR], m = p[BALL], hx = p[HIP], hy = p[HIP + 1], nx = p[NECK], ny = p[NECK + 1], cx = (hx + nx) / 2, cy = (hy + ny) / 2;
@@ -2755,19 +2764,24 @@ var RENDER = (function () {
     if (m < .97) {
       ctx.save();
       if (p[ROT]) { ctx.translate(cx, cy); ctx.rotate(p[ROT]); ctx.translate(-cx, -cy); }
-      /* far arm, far leg, near leg, near arm; then the torso; then the head with a 1 px light rim */
+      /* far arm, far leg, near leg, near arm; then the torso; then the head with a 1 px light rim. With a glow (as in
+         ltrn) the figure is drawn twice: once glowing, then plainly over it, so the glow lies round the figure and
+         never tints it where its parts overlap */
       const shx = nx + (hx - nx) * .1, shy = ny + (hy - ny) * .1;
-      ctx.beginPath();
-      ik(shx, shy, p[H2], p[H2 + 1], .3, .3, p[ED]); ik(hx, hy, p[F2], p[F2 + 1], .44, .44, p[KD]);
-      ik(hx, hy, p[F1], p[F1 + 1], .44, .44, p[KD]); ik(shx, shy, p[H1], p[H1 + 1], .3, .3, p[ED]);
-      ctx.lineWidth = .132; ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(hx, hy); ctx.lineTo(nx, ny); ctx.lineWidth = .172; ctx.stroke();
-      ctx.beginPath(); ctx.arc(p[HEAD], p[HEAD + 1], .22, 0, TAU); ctx.fill();
+      for (let k = blur > 0 ? 0 : 1; k < 2; k++) {
+        if (k) { ctx.shadowBlur = 0; ctx.shadowColor = "rgba(0,0,0,0)"; } else { ctx.shadowColor = rgba(col, .95); ctx.shadowBlur = blur; }
+        ctx.beginPath();
+        ik(shx, shy, p[H2], p[H2 + 1], .3, .3, p[ED]); ik(hx, hy, p[F2], p[F2 + 1], .44, .44, p[KD]);
+        ik(hx, hy, p[F1], p[F1 + 1], .44, .44, p[KD]); ik(shx, shy, p[H1], p[H1 + 1], .3, .3, p[ED]);
+        ctx.lineWidth = .132; ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(hx, hy); ctx.lineTo(nx, ny); ctx.lineWidth = .172; ctx.stroke();
+        ctx.beginPath(); ctx.arc(p[HEAD], p[HEAD + 1], .22, 0, TAU); ctx.fill();
+      }
       ctx.globalAlpha = a * (1 - m); ctx.lineWidth = 1 / (U * cam.z); ctx.strokeStyle = BODY_RIM; ctx.stroke();
       ctx.restore();
     }
-    if (m > .03) ballShape(cx, cy, ANIM.ball.r * smooth((m - .15) / .7), m, p[ROT], ta, col, a);
-    ctx.restore(); ctx.globalAlpha = 1;
+    if (m > .03) ballShape(cx, cy, ANIM.ball.r * smooth((m - .15) / .7), m, p[ROT], ta, col, a, blur);
+    ctx.restore(); ctx.globalAlpha = 1; ctx.shadowBlur = 0; ctx.shadowColor = "rgba(0,0,0,0)";
   }
 
   /* ---------------- racers ---------------- */
@@ -2789,6 +2803,7 @@ var RENDER = (function () {
     for (let k = 0; k < 4; k++) { ctx.globalAlpha = (lit ? 0.2 : 0.11) * (r.id ? 0.8 : 1); ctx.lineWidth = (lit ? 30 : 15) * (0.4 + 0.2 * k); ctx.beginPath(); for (let i = Math.floor(n * k / 4); i < n; i++) ctx.lineTo(v.trail[i][0], v.trail[i][1]); ctx.stroke(); }
     ctx.globalAlpha = 1;
   }
+  const HC = { x: 0, y: 0 };   /* the halo's centre */
   function drawRacer(r) {
     const v = seen(r); if (r.mode === "dead") return;
     drawTrail(r, v);
@@ -2799,7 +2814,14 @@ var RENDER = (function () {
     if (r.mode === "ride" && r.sc.k === "balloon" && !r.sc.shot) { ctx.save(); ctx.translate(x, y); ctx.beginPath(); ctx.moveTo(0, -66); ctx.lineTo(0, -92); glow("#FFE1F2", 3); drawBalloon(0, -134, 1); ctx.restore(); }
     if (r.mode === "ride" && r.sc.k === "comet") { ctx.save(); ctx.translate(x, y); ctx.rotate(-v.b); drawComet(1.1, 1); ctx.restore(); }
     const blink = r.invul > 0 && r.assist > 0 && Math.floor(time * 14) % 2 ? 0.35 : 1;
-    drawFigure(x, y, v.b, v.r, v.side, v.dP, col, blink, v.ta);
+    /* its light (see AURA): the breathing halo, a soft disc in its own colour behind the middle of the drawn body (hip
+       to neck, as in ltrn), blinking with it; then the figure, glowing in that colour unless the quality was lowered */
+    const p = v.dP, br = breath(), hr = AURA.halo * U * br, ha = Math.min(1, AURA.haloA * br) * blink;
+    toWorld(v, p, (p[HIP] + p[NECK]) / 2, (p[HIP + 1] + p[NECK + 1]) / 2, HC);
+    const hg = ctx.createRadialGradient(HC.x, HC.y, 0, HC.x, HC.y, hr);
+    hg.addColorStop(0, rgba(col, ha)); hg.addColorStop(0.45, rgba(col, ha * 0.4)); hg.addColorStop(1, rgba(col, 0));
+    ctx.globalAlpha = 1; ctx.fillStyle = hg; ctx.beginPath(); ctx.arc(HC.x, HC.y, hr, 0, TAU); ctx.fill();
+    drawFigure(x, y, v.b, v.r, v.side, p, col, blink, v.ta, quality < 1 ? 0 : AURA.glow * U * cam.z * dpr * br);
     if (lit) {
       /* small arcs crackling off the body: one plain stroke */
       ctx.beginPath();
@@ -2960,7 +2982,7 @@ var RENDER = (function () {
     const inView = function (o) { const x = o.k === "magnet" || o.k === "slip" ? o.ax : o.x, far = o.len || (o.k === "hoop" ? Math.max(0, o.hx - o.x) : o.bx ? Math.max(0, o.bx - o.ax) : 0); return x + far > view.x0 - 260 && x - (o.len ? 700 : 0) < view.x1 + 260 && o.y > view.y0 - 1400 && o.y < view.y1 + 1400; };
     for (let r = 2; r >= 0; r--) {
       drawRail(r);
-      for (const o of w.items[r]) if (inView(o)) { if (o.obs) drawObstacle(o, r === 0); else drawHazard(o, r === 0); }
+      for (const o of w.items[r]) if (inView(o)) { if (o.obs) drawObstacle(o); else drawHazard(o, r === 0); }
     }
     arch(); drawBits(dt);
     for (let r = 2; r >= 0; r--) { const v = V[r]; if (v.x > view.x0 - 200 && v.x < view.x1 + 200) drawRacer(w.racers[r]); }
