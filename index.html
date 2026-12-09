@@ -445,7 +445,8 @@ var RAILS = (function () {
     /* a change of side is a roll around the rail, spread over a stretch */
     const raws = P.side.slice(), W = 12;
     for (let i = 0; i < n; i++) { let q = 0; for (let k = -W; k <= W; k++) q += raws[clamp(i + k, 0, n - 1)]; P.side[i] = q / (2 * W + 1); }
-    /* steep and upside-down parts: jumps stay with the rail there, and going too slowly upside down means a fall */
+    /* steep and upside-down parts (lock): a jump there is a real jump with a weaker push (SIM push), so upside down it
+       means letting go and falling; going too slowly upside down is a fall too. A fall here respawns before the stretch */
     const steep = new Uint8Array(n);
     for (let i = 0; i < n; i++) {
       const up = Math.cos(P.H[i]) * P.side[i];
@@ -997,7 +998,10 @@ var PLACED = {
 var SIM = (function () {
   "use strict";
   const DT = 1 / 120, TAU = Math.PI * 2, clamp = RAILS.clamp, CELL = RAILS.CELL;
-  const C = { CAP: 740, ACC: 500, COAST: 34, SLOPE: 520, GRAV: 1150, JUMP: 500, VMAX: 1350, FLIP: 9.6, CLEAN: 1.0, SLOPPY: 1.85, RESPAWN: 1, LIGHT: 5, HEAD: 220 };
+  /* AUTOLEVEL: how fast (1/s) a body in the air eases towards upright (never towards the rail); 0 turns it off.
+     TRICK_PTS: lightning per trick landed (each flip, each different style; the Trick Star doubles it). HAZ_PTS: per friendly thing used */
+  const C = { CAP: 740, ACC: 500, COAST: 34, SLOPE: 520, GRAV: 1150, JUMP: 500, VMAX: 1350, FLIP: 9.6, CLEAN: 1.0, SLOPPY: 1.85, RESPAWN: 1, LIGHT: 5, HEAD: 220,
+    AUTOLEVEL: 1.2, TRICK_PTS: 5, HAZ_PTS: 3 };
   /* friendly things (ability points on use) and black things (how to get past them) */
   const HAZ = {
     bolt: { name: "Bolt Strip", col: "#B6FF00", lv: 1 }, hoop: { name: "Warp Hoops", col: "#FF2BF0", lv: 3, air: 1 }, spring: { name: "Spring Pad", col: "#00FF85", lv: 5 },
@@ -1053,10 +1057,11 @@ var SIM = (function () {
   function stepMovers(w) {
     for (const m of w.mv) {
       m.pa = m.ang; m.pdx = m.dx; m.pdy = m.dy;
-      const r = w.racers[m.r], riding = (r.mode === "rail" || r.mode === "hop") && w.L.rails[m.r].pieces[r.p].mv === m.id;
+      /* riding it: on it, or in the air over it after jumping off it (it holds still for the way back down) */
+      const r = w.racers[m.r], rp = w.L.rails[m.r].pieces, riding = (r.mode === "rail" && rp[r.p].mv === m.id) || (r.mode === "air" && !r.drop && rp[r.fp].mv === m.id && r.u < rp[r.fp].u1);
       if (m.k === "seesaw") {
         const P = w.L.rails[m.r].pieces[m.piece];
-        const want = riding ? -2 * m.amp * RAILS.smooth((r.s / P.len - 0.42) / 0.22) : r.u > P.u1 && r.u < P.u1 + 500 ? -2 * m.amp : Math.sin(w.t * 1.7 + m.id) * 0.02;
+        const want = riding ? -2 * m.amp * RAILS.smooth(((r.u - P.u0) / P.len - 0.42) / 0.22) : r.u > P.u1 && r.u < P.u1 + 500 ? -2 * m.amp : Math.sin(w.t * 1.7 + m.id) * 0.02;
         m.ang += clamp((want - m.ang) * 9, -3, 3) * DT; continue;
       }
       const lead = w.mv[m.g !== undefined ? m.gBase : m.id];
@@ -1110,51 +1115,86 @@ var SIM = (function () {
   }
 
   /* ---------------- flights ---------------- */
-  /* The gentle pull towards the rail: at take-off, look ahead under a little more or less gravity (and, if that is not
-     enough, a little more or less speed) and take the mildest change that comes down cleanly on the rail. */
-  const GS = [1, 0.9, 1.1, 0.8, 1.22, 0.7, 1.36, 0.6, 1.5, 0.5], VS = [1, 1.1, 0.9, 1.22, 0.8, 1.36, 0.66];
-  function plan(w, r) {
-    const g0 = C.GRAV * (r.lowG > 0 ? 0.5 : 1), h = 1 / 60, R = w.L.rails[r.id]; let best = null, bc = 1e9;
-    for (let vi = 0; vi < VS.length; vi++) {
-      if (best && bc < 1.1) break;
-      for (let gi = 0; gi < GS.length; gi++) {
-        let base = Math.abs(Math.log(GS[gi])) + Math.abs(VS[vi] - 1) * 2.4; if (base >= bc) continue;
-        let x = r.x, y = r.y, vx = r.vx * VS[vi], vy = r.vy; const g = g0 * GS[gi];
-        for (let k = 1; k < 260; k++) {
-          const nx = x + vx * h, ny = y + vy * h + g * h * h / 2; vy += g * h;
-          if (ny > r.floor + 200 && vy > 0) break;
-          if ((k > 2 || r.fresh) && strike(w, r, x, y, nx, ny, k * h)) {
-            const P = R.pieces[HIT.p], sp = Math.hypot(vx, vy), along = (vx * Math.cos(HIT.H) - vy * Math.sin(HIT.H)) / sp, up = Math.cos(HIT.H) * HIT.side;
-            let cost = base + Math.max(0, 0.8 - along) * 2.2 + (up < 0.1 ? 1.5 : 0) + (P.len - HIT.s < 90 && P.i < R.pieces.length - 1 ? 0.8 : 0) + (along < 0.12 ? 4 : 0);
-            const u = P.u0 + HIT.s;
-            for (const o of w.items[r.id]) if (o.obs && o.p === HIT.p && Math.abs(o.s - HIT.s) < 110) cost += 1.6;
-            if (cost < bc) { bc = cost; best = { T: k * h, p: HIT.p, s: HIT.s, u: u, H: HIT.H, g: GS[gi], vs: VS[vi] }; }
-            break;
-          }
-          x = nx; y = ny;
-        }
+  /* In the air there is nothing but gravity: C.GRAV, halved under a Gravity Ring. */
+  function grav(r) { return C.GRAV * (r.lowG > 0 ? 0.5 : 1); }
+  /* A forecast, never a correction: the same parabola stepAir flies, from (x, y) at (vx, vy) under gravity g, looked
+     ahead until it comes down on the rail (strike, as the real landing does) or drops past the floor. f: where the flight
+     left the rail (fp, fs, fu, fx, fy, airT, as a racer carries them). It changes nothing. It says when and where the
+     landing comes, how fast along the rail, and how far a body at angle `body` (no flip, with the auto-level for the time
+     up) would be from the rail there: the trick timing in spin() and the rivals use it. */
+  const FC = { T: 0, p: 0, s: 0, u: 0, H: 0, v: 0, off: 0 };
+  function forecast(w, f, x, y, vx, vy, g, floor, body, fresh, v0) {
+    const h = 1 / 60, R = w.L.rails[f.id], a0 = f.airT, Wd = (w.winds || (w.winds = w.items.map(function (l) { return l.filter(function (o) { return o.k === "wind"; }); })))[f.id];
+    let hit = false, cur = null, left = null;
+    for (let k = 1; k < 300; k++) {
+      /* a wind stream on the way blows as stepAir has it: no fall while in it, pushed along and held up */
+      let o = null;
+      if (Wd.length) {
+        const b = body + wrap(-body) * (C.AUTOLEVEL > 0 ? 1 - Math.exp(-C.AUTOLEVEL * k * h) : 0), cx = x - Math.sin(b) * 28, cy = y - Math.cos(b) * 28;
+        for (const q of Wd) if (!q.st.off && q !== left && inWind(q, cx, cy)) { o = q; break; }
+        if (cur && o !== cur) left = cur; cur = o;
       }
+      let nx, ny;
+      if (o) { vx += 520 * h; vy += (-190 - vy) * Math.min(1, 5 * h); nx = x + vx * h; ny = y + vy * h; }
+      else { nx = x + vx * h; ny = y + vy * h + g * h * h / 2; vy += g * h; }
+      if (ny > floor + 200 && vy > 0) break;
+      f.airT = a0 + k * h;
+      if ((k * h > 0.05 || fresh) && strike(w, f, x, y, nx, ny, k * h)) {
+        const P = R.pieces[HIT.p], sp = Math.hypot(vx, vy), along = vx * Math.cos(HIT.H) - vy * Math.sin(HIT.H), T = (k - 1 + HIT.t) * h;
+        const b = body + wrap(-body) * (C.AUTOLEVEL > 0 ? 1 - Math.exp(-C.AUTOLEVEL * T) : 0);
+        FC.T = T; FC.p = HIT.p; FC.s = HIT.s; FC.u = P.u0 + HIT.s; FC.H = HIT.H; FC.off = Math.abs(wrap(b - HIT.H));
+        FC.v = clamp(Math.max(along, sp * 0.6, Math.min(sp, v0) * 0.94), 190, C.VMAX); hit = true;
+        break;
+      }
+      x = nx; y = ny;
     }
-    if (best && bc > 4.5) best = null;
-    r.plan = best; r.gs = best ? best.g : 1; if (best) r.vx *= best.vs;
+    f.airT = a0;
+    return hit ? FC : null;
+  }
+  function plan(w, r) {
+    const q = forecast(w, r, r.x, r.y, r.vx, r.vy, grav(r), r.floor, r.base, r.fresh, r.v);
+    r.plan = q ? { T: q.T, p: q.p, s: q.s, u: q.u, H: q.H, v: q.v, off: q.off } : null;
     r.planT = 0; r.planU = r.u;
+  }
+  /* the lowest the rail goes for a while ahead: well below it, a flight has missed */
+  function floorAt(w, id, p, s, x, y) {
+    const R = w.L.rails[id]; let fl = y;
+    for (let i = p; i <= p + 4 && i < R.pieces.length; i++) { const q = R.pieces[i], a = i === p ? Math.floor(s / q.step) : 0; for (let k = a; k < q.n && k < a + 130; k += 4) if (i < p + 2 || Math.abs(q.X[k] - x) < 1300) fl = Math.max(fl, q.Y[k]); }
+    return fl + 160;
+  }
+  /* how much of a moving piece's own motion a racer leaving it at s takes along */
+  const MV = { x: 0, y: 0 };
+  function carried(w, P, s) {
+    MV.x = MV.y = 0; if (P.mv < 0) return MV;
+    const m = w.mv[P.mv]; if (m.k === "seesaw") return MV;
+    at(w, P, s, O2); const x1 = O2.x, y1 = O2.y, now = { a: m.ang, x: m.dx, y: m.dy };
+    m.ang = m.pa; m.dx = m.pdx; m.dy = m.pdy; at(w, P, s, O2); m.ang = now.a; m.dx = now.x; m.dy = now.y;
+    MV.x = clamp((x1 - O2.x) / DT * 0.6, -60, 200); MV.y = clamp((y1 - O2.y) / DT * 0.6, -200, 60);
+    return MV;
+  }
+  /* a jump from the rail: its speed along the rail plus a push straight off it (the normal on the ridden side), as strong
+     as ever: C.JUMP, less on steep and upside-down stretches, a little hop in a tunnel. From then on, a projectile */
+  function push(P, i) { return P.tn[i] ? 170 : P.lock[i] ? C.JUMP * 0.8 : C.JUMP; }
+  const JV = { x: 0, y: 0 };
+  function jumpV(w, r, P, i) {
+    const J = push(P, i), sg = r.side < 0 ? -1 : 1, m = carried(w, P, r.s), c = Math.cos(r.H), s = Math.sin(r.H);
+    JV.x = r.v * c - s * sg * J + m.x; JV.y = -r.v * s - c * sg * J + m.y;
+    return JV;
   }
   const O = {}, O2 = {};
   /* off the rail, flying: from where r is now, with r.vx / r.vy set */
   function fly(w, r, p, s) {
-    const R = w.L.rails[r.id], P = R.pieces[p];
-    r.mode = "air"; r.fp = p; r.fs = s; r.fu = P.u0 + s; r.fx = r.x; r.fy = r.y; r.airT = 0; r.fresh = false; r.hopH = 0;
-    let fl = r.y;
-    for (let i = p; i <= p + 4 && i < R.pieces.length; i++) { const q = R.pieces[i], a = i === p ? Math.floor(s / q.step) : 0; for (let k = a; k < q.n && k < a + 130; k += 4) if (i < p + 2 || Math.abs(q.X[k] - r.x) < 1300) fl = Math.max(fl, q.Y[k]); }
-    r.floor = fl + 160;
+    const P = w.L.rails[r.id].pieces[p];
+    r.mode = "air"; r.fp = p; r.fs = s; r.fu = P.u0 + s; r.fx = r.x; r.fy = r.y; r.airT = 0; r.fresh = false;
+    r.floor = floorAt(w, r.id, p, s, r.x, r.y);
     plan(w, r);
   }
   function air0(r) { r.flips = 0; r.rot = 0; r.rotV = 0; r.flipping = false; r.tricks = []; r.poseI = -1; r.poseT = 0; r.airT = 0; r.drop = false; }
 
   /* ---------------- making a race ---------------- */
   function racer(id, s) {
-    return { id: id, mode: "rail", p: 0, s: s, v: 200, u: s, x: 0, y: 0, H: 0, side: 1, vx: 0, vy: 0, base: 0, rot: 0, rotV: 0, flipping: false, tricks: [], poseI: -1, poseT: 0, hopH: 0, hopV: 0,
-      airT: 0, gs: 1, plan: null, planT: 0, planU: 0, fp: 0, fs: 0, fu: 0, fx: 0, fy: 0, floor: 0, fresh: false, drop: false, jumpT: 9, edgeT: 9, ab: 0, lit: 0, shield: false, star: false, lowG: 0, invul: 0, assist: 0, deadT: 0, back: 0, sc: null,
+    return { id: id, mode: "rail", p: 0, s: s, v: 200, u: s, x: 0, y: 0, H: 0, side: 1, vx: 0, vy: 0, base: 0, rot: 0, rotV: 0, flipping: false, tricks: [], poseI: -1, poseT: 0,
+      airT: 0, plan: null, planT: 0, planU: 0, fp: 0, fs: 0, fu: 0, fx: 0, fy: 0, floor: 0, fresh: false, drop: false, jumpT: 9, edgeT: 9, ab: 0, lit: 0, shield: false, star: false, lowG: 0, invul: 0, assist: 0, deadT: 0, back: 0, sc: null,
       mag: false, slipT: 0, landT: 0, crouch: 0, done: 0, place: 0, falls: 0, best: { name: "", pts: 0 }, wind: null, prog: 0, sec: 0, inp: { acc: false, accP: false, jump: false, boost: false }, ai: null, squash: 0, nextStyle: 0, bad: { u: -1e9, n: 0 }, pass: -1 };
   }
   /* opt: seed, ai [null | {pace, dodge, trick, risk, wait}] per racer, items and pace (instead of the placed ones), solo (one rail only) */
@@ -1172,7 +1212,7 @@ var SIM = (function () {
       w.items[r].sort(function (a, b) { return a.u - b.u; }); w.items[r].forEach(function (o, i) { o.id = i; });
     }
     for (let i = 0; i < 3; i++) {
-      const r = racer(i, 260 + (i === 0 && w.solo === undefined ? C.HEAD : 0)); r.ai = opt.ai && opt.ai[i] ? Object.assign({ dec: {}, jit: {}, plan: null, hold: 0 }, opt.ai[i]) : null;
+      const r = racer(i, 260 + (i === 0 && w.solo === undefined ? C.HEAD : 0)); r.ai = opt.ai && opt.ai[i] ? Object.assign({ dec: {}, jit: {}, plan: null, hold: 0, look: 0, lift: 0 }, opt.ai[i]) : null;
       at(w, L.rails[i].pieces[0], r.s, O); r.x = O.x; r.y = O.y; r.H = r.base = O.H; w.racers.push(r);
     }
     for (let i = 0; i < 3; i++) w.racers[i].safe = safeSpots(w, i);
@@ -1202,7 +1242,13 @@ var SIM = (function () {
 
   /* ---------------- a racer's step ---------------- */
   function secOf(w, r) { const su = w.L.rails[r.id].secU; let k = r.sec; while (k < su.length && r.u > su[k]) k++; while (k > 0 && r.u < su[k - 1]) k--; r.sec = k; return k; }
-  function paceOf(w, r) { return r.id && w.pace ? (w.pace[r.id - 1][Math.min(r.sec, w.pace[r.id - 1].length - 1)] || 1) : 1; }
+  /* a rival's engine for this section; lifted to full (only on the rail, never in the air) while it needs that to reach a
+     speed that clears the gap ahead */
+  function paceOf(w, r) {
+    if (!r.id || !w.pace) return 1;
+    const pc = w.pace[r.id - 1][Math.min(r.sec, w.pace[r.id - 1].length - 1)] || 1;
+    return r.ai && r.ai.lift > w.t ? Math.max(pc, 1) : pc;
+  }
   function emit(w, k, r, o) { const e = o || {}; e.k = k; e.r = r.id; if (e.x === undefined) { e.x = r.x; e.y = r.y; } w.ev.push(e); }
   function gain(r, n) { if (r.lit <= 0) r.ab = clamp(r.ab + n, 0, 100); }
 
@@ -1219,72 +1265,62 @@ var SIM = (function () {
     const R = w.L.rails[r.id], P = R.pieces[r.p], acc = inp.acc || r.assist > 0;
     railForces(w, r, acc);
     r.s += r.v * DT;
-    if (r.s >= P.len) { offEnd(w, r, P, 0); return; }
+    if (r.s >= P.len) { offEnd(w, r, P); return; }
     at(w, P, r.s, O); r.x = O.x; r.y = O.y; r.H = O.H; r.side = O.side; r.base = O.H; r.u = P.u0 + r.s;
     const i = O.i;
     if (P.vreq[i] > 0 && r.v < P.vreq[i] && !r.mag && r.assist <= 0 && r.lit <= 0 && P.mv < 0) {
       /* too slow upside down: it lets go */
-      r.vx = r.v * Math.cos(r.H); r.vy = -r.v * Math.sin(r.H); r.mode = "air"; air0(r); r.drop = true; r.plan = null; r.gs = 1; r.fp = r.p; r.fs = r.s; r.fu = r.u; r.floor = r.y + 160; emit(w, "slip", r); return;
+      r.vx = r.v * Math.cos(r.H); r.vy = -r.v * Math.sin(r.H); r.mode = "air"; air0(r); r.drop = true; r.plan = null; r.fp = r.p; r.fs = r.s; r.fu = r.u; r.floor = r.y + 160; emit(w, "slip", r); return;
     }
-    if (r.jumpT < 0.14) { r.jumpT = 9; hop(w, r, P, i); }
+    if (r.jumpT < 0.14) { r.jumpT = 9; jump(w, r, P, i); }
   }
-  function hop(w, r, P, i) {
-    air0(r); r.mode = "hop"; r.hopH = 0; r.hopV = P.tn[i] ? 170 : P.lock[i] ? C.JUMP * 0.8 : C.JUMP; emit(w, "jump", r);
+  /* jump: off the rail for real, a projectile from here on (see jumpV). Upside down that means letting go */
+  function jump(w, r, P, i) {
+    const v = jumpV(w, r, P, i); air0(r); r.vx = v.x; r.vy = v.y; emit(w, "jump", r); fly(w, r, r.p, r.s);
   }
-  function offEnd(w, r, P, vn) {
+  function offEnd(w, r, P) {
     const R = w.L.rails[r.id];
-    at(w, P, P.len, O); r.x = O.x; r.y = O.y; r.H = O.H;
+    at(w, P, P.len, O); r.x = O.x; r.y = O.y; r.H = r.base = O.H; r.side = O.side;
     if (r.p >= R.pieces.length - 1) { r.s = P.len; r.v = 0; return; }
-    const c = Math.cos(O.H), s = Math.sin(O.H); let mx = 0, my = 0;
-    if (P.mv >= 0) { const m = w.mv[P.mv], now = { a: m.ang, x: m.dx, y: m.dy }; m.ang = m.pa; m.dx = m.pdx; m.dy = m.pdy; at(w, P, P.len, O2); m.ang = now.a; m.dx = now.x; m.dy = now.y; if (m.k !== "seesaw") { mx = clamp((O.x - O2.x) / DT * 0.6, -60, 200); my = clamp((O.y - O2.y) / DT * 0.6, -200, 60); } }
-    r.vx = r.v * c - vn * s + mx; r.vy = -r.v * s - vn * c + my;
-    const hop = r.mode === "hop"; if (!hop) { air0(r); r.edgeT = 0; }
-    r.x -= s * r.hopH; r.y -= c * r.hopH; r.s = P.len; r.u = P.u1; r.squash = 0;
-    if (r.jumpT < 0.14) { r.jumpT = 9; r.vy -= C.JUMP * 0.85; emit(w, "jump", r); }
+    r.s = P.len; r.u = P.u1; r.squash = 0;
+    /* a jump pressed right at the lip is a jump from the rail */
+    if (r.jumpT < 0.14) { r.jumpT = 9; jump(w, r, P, P.n - 1); emit(w, "launch", r, { v: r.v }); return; }
+    const m = carried(w, P, P.len);
+    r.vx = r.v * Math.cos(O.H) + m.x; r.vy = -r.v * Math.sin(O.H) + m.y;
+    air0(r); r.edgeT = 0;
     fly(w, r, r.p, P.len);
-    /* a hop that carried off the edge on its way down still gets the ramp's help */
-    if (!r.plan && hop) { r.vx = r.v * c; r.vy = -r.v * s; plan(w, r); if (!r.plan) { r.vy -= 220; plan(w, r); } }
     emit(w, "launch", r, { v: r.v });
   }
-  /* body rotation in the air: hold to flip; let go and it settles on the nearest upright */
+  /* body rotation in the air: hold to flip; let go and it settles on the nearest upright (of the body's own angle) */
   function spin(r, inp) {
     if (inp.accP) r.flipping = true;
     if (!inp.acc) r.flipping = false;
     if (r.flipping) r.rotV += clamp(-C.FLIP - r.rotV, -90 * DT, 90 * DT);
     else { const up = TAU * Math.round(r.rot / TAU), d = up - r.rot; r.rotV = clamp(d * 10, -9, 9); if (Math.abs(d) < 0.002) { r.rot = up; r.rotV = 0; } }
     r.rot += r.rotV * DT;
-    /* a tap is a style trick, or just before landing, the next jump */
+    /* a tap is a style trick, or just before landing (by the forecast), the next jump */
     if (inp.jump) {
-      const left = r.mode === "hop" ? (r.hopV < 0 ? -r.hopH / r.hopV : 1) : r.plan ? r.plan.T - r.planT : 1;
+      const left = r.plan ? r.plan.T - r.planT : 1;
       if (left > 0.12) { style(r); r.jumpT = 9; }
     }
     r.poseT += DT;
   }
   function style(r) { r.poseI = r.nextStyle++ % STYLES.length; r.poseT = 0; r.tricks.push(r.poseI); }
-  function stepHop(w, r, inp) {
-    const R = w.L.rails[r.id], P = R.pieces[r.p], i = Math.min(P.n - 1, Math.round(r.s / P.step)), k = P.K[i] * (P.side[i] < 0 ? -1 : 1);
-    const g = C.GRAV * (r.lowG > 0 ? 0.5 : 1), n = P.lock[i] ? g : clamp(g * Math.cos(r.H) + r.v * r.v * k * 0.8, g * 0.5, g * 1.8);
-    r.v = clamp(r.v - C.SLOPE * 0.8 * Math.sin(r.H) * DT, 160, C.VMAX);
-    r.hopV -= n * DT; r.hopH += r.hopV * DT; r.s += r.v * DT; r.airT += DT; r.hopG = n;
-    if (r.s >= P.len) { offEnd(w, r, P, r.hopV); return; }
-    at(w, P, r.s, O); r.H = O.H; r.side = O.side; r.base = O.H; r.u = P.u0 + r.s;
-    const sg = O.side < 0 ? -1 : 1; r.x = O.x - Math.sin(O.H) * r.hopH * sg; r.y = O.y - Math.cos(O.H) * r.hopH * sg;
-    spin(r, inp);
-    if (r.hopH <= 0 && r.hopV < 0) { r.hopH = 0; r.x = O.x; r.y = O.y; land(w, r, r.p, r.s, r.v); }
-  }
   function stepAir(w, r, inp) {
     const R = w.L.rails[r.id]; r.airT += DT; r.planT += DT;
-    const g = C.GRAV * r.gs * (r.lowG > 0 ? 0.5 : 1), x0 = r.x, y0 = r.y;
+    const g = grav(r), x0 = r.x, y0 = r.y;
     if (r.wind) { r.vx += 520 * DT; r.vy += (-190 - r.vy) * 5 * DT; r.x += r.vx * DT; r.y += r.vy * DT; }
     else { r.x += r.vx * DT; r.y += r.vy * DT + g * DT * DT / 2; r.vy += g * DT; }
     if (r.drop) { r.rot -= 5 * DT; if (r.airT > 0.55) kill(w, r, "fall"); return; }
-    /* heading for a moving rail: keep an eye on it */
+    /* heading for a moving rail: forecast again as it moves (it only informs; nothing is steered) */
     if (r.planT > 0.1 && (!r.plan || r.plan.T - r.planT > 0.1) && R.pieces[r.plan ? r.plan.p : Math.min(r.fp + 1, R.pieces.length - 1)].mv >= 0) { r.fresh = true; plan(w, r); }
+    /* just off an end, a late jump still counts (straight up, a little weaker) */
     if (r.edgeT < 0.13 && inp.jump && !r.tricks.length) { r.edgeT = 9; inp.jump = false; r.vy -= C.JUMP * 0.85; emit(w, "jump", r); plan(w, r); }
-    /* straighten towards the rail it is coming down on */
-    const head = r.plan ? r.plan.H : Math.atan2(-r.vy, r.vx) * 0.6, d = wrap(head - r.base), left = r.plan ? Math.max(0.1, r.plan.T - r.planT) : 0.5;
-    r.base += clamp(d / left * 1.6 + d * 2, -8, 8) * DT;
+    /* the body keeps the angle it left the rail at: only flipping turns it, and C.AUTOLEVEL eases it a little towards
+       upright. Lining it up with the rail below is the rider's job */
+    if (C.AUTOLEVEL > 0) r.base += wrap(-r.base) * Math.min(1, C.AUTOLEVEL * DT);
     spin(r, inp);
+    /* progress for the race order: along the forecast, or along the rail at most as far as the flight has come */
     if (r.plan) { const q = clamp(r.planT / r.plan.T, 0, 1); r.u = Math.max(r.u, r.planU + (r.plan.u - r.planU) * q); }
     else r.u = Math.max(r.u, Math.min(r.fu + Math.hypot(r.x - r.fx, r.y - r.fy) * 0.8, r.fp + 1 < R.pieces.length ? R.pieces[r.fp + 1].u0 : r.fu));
     if (r.airT > 0.05 && strike(w, r, x0, y0, r.x, r.y, 0)) {
@@ -1296,22 +1332,22 @@ var SIM = (function () {
     if ((r.y > r.floor && (!r.plan || r.planT > r.plan.T + 0.4)) || r.airT > 7 || r.y > r.floor + 900) kill(w, r, "fall");
   }
   function land(w, r, p, s, v) {
-    /* only a flip can land badly: with no spin on, the feet find the rail */
-    const off = Math.min(Math.abs(wrap(r.base + r.rot - r.H)), Math.abs(wrap(r.rot))), flips = Math.round(-r.rot / TAU), long = r.airT;
+    /* judged against the rail where it comes down: how far the body (take-off angle, flips, auto-level) is from it */
+    const off = Math.abs(wrap(r.base + r.rot - r.H)), flips = Math.round(-r.rot / TAU), long = r.airT;
     if (off > C.SLOPPY) { r.p = p; r.s = s; r.u = w.L.rails[r.id].pieces[p].u0 + s; kill(w, r, "land"); return; }
     r.mode = "rail"; r.p = p; r.s = s; r.v = v; r.u = w.L.rails[r.id].pieces[p].u0 + s; r.base = r.H; r.landT = 0; r.squash = clamp(0.3 + long * 0.4, 0.3, 1); r.wind = null; r.plan = null;
     const clean = off <= C.CLEAN;
     if (!clean) { r.v *= 0.72; if (r.lit > 0) { r.lit = 0; r.ab = 0; } emit(w, "land", r, { clean: false, t: long }); clearTricks(r); return; }
-    /* bank the tricks */
-    const names = []; let pts = 0, n = 0; const seen = {};
-    if (flips > 0) { names.push(FLIPS[Math.min(flips, FLIPS.length - 1)]); pts += 100 * flips + 50 * (flips - 1) * flips; n += flips; }
-    r.tricks.forEach(function (k) { const c = seen[k] = (seen[k] || 0) + 1; pts += 70 / (c * c); if (c === 1) names.push(STYLES[k]); n++; });
+    /* bank the tricks: each flip and each different style is one, worth C.TRICK_PTS of lightning (twice with the star) */
+    const names = [], seen = {}; let n = 0;
+    if (flips > 0) { names.push(FLIPS[Math.min(flips, FLIPS.length - 1)]); n += flips; }
+    r.tricks.forEach(function (k) { if (seen[k]) return; seen[k] = 1; names.push(STYLES[k]); n++; });
     if (n) {
-      pts *= 1 + 0.2 * (n - 1); let ab = clamp(4 + pts / 26, 6, 25);
-      if (r.star) { pts *= 2; ab = Math.min(40, ab * 2); r.star = false; names.push("×2"); }
-      pts = Math.round(pts / 10) * 10; gain(r, ab); r.v = Math.min(C.VMAX, r.v + Math.min(170, 30 + 28 * n));
-      if (pts > r.best.pts) r.best = { name: names.filter(function (q) { return q !== "×2"; }).join(" + "), pts: pts };
-      emit(w, "trick", r, { name: names.join(" + "), pts: pts });
+      const each = C.TRICK_PTS * (r.star ? 2 : 1), pts = each * n, name = names.join(" + ");
+      if (r.star) { r.star = false; names.push("×2"); }
+      gain(r, pts); r.v = Math.min(C.VMAX, r.v + Math.min(170, 30 + 28 * n));
+      if (pts > r.best.pts) r.best = { name: name, pts: pts };
+      emit(w, "trick", r, { name: names.join(" + "), pts: pts, each: each, n: n });
     }
     emit(w, "land", r, { clean: true, t: long }); clearTricks(r);
   }
@@ -1320,7 +1356,7 @@ var SIM = (function () {
   function kill(w, r, cause, item) {
     if (r.mode === "dead") return;
     const R = w.L.rails[r.id], at0 = r.u; r.falls++; r.ab = r.lit > 0 ? 0 : Math.max(0, r.ab - 25); r.lit = 0; r.shield = false; r.star = false; r.lowG = 0; r.wind = null; r.slipT = 0;
-    let vx = r.vx, vy = r.vy; if (r.mode === "rail" || r.mode === "hop") { vx = r.v * Math.cos(r.H); vy = -r.v * Math.sin(r.H) - 200; }
+    let vx = r.vx, vy = r.vy; if (r.mode === "rail") { vx = r.v * Math.cos(r.H); vy = -r.v * Math.sin(r.H) - 200; }
     emit(w, "break", r, { vx: vx, vy: vy, cause: cause, item: item });
     let u = r.u - 260;
     if (cause === "fall") u = r.drop ? lockStart(R, r) - 180 : R.pieces[r.fp].u0 + r.fs - 300;
@@ -1334,14 +1370,14 @@ var SIM = (function () {
   }
   function lockStart(R, r) { const P = R.pieces[r.fp]; let i = Math.min(P.n - 1, Math.round(r.fs / P.step)); while (i > 0 && P.lock[i]) i--; return P.u0 + i * P.step; }
   function respawn(w, r) {
-    const R = w.L.rails[r.id], q = uAt(R, r.back); r.p = q.p; r.s = q.s; r.v = C.CAP * 0.92; r.mode = "rail"; r.invul = 1.6; r.assist = 2.4; r.u = r.back; r.drop = false; r.hopH = 0; r.jumpT = 9; r.edgeT = 9; r.plan = null; clearTricks(r);
+    const R = w.L.rails[r.id], q = uAt(R, r.back); r.p = q.p; r.s = q.s; r.v = C.CAP * 0.92; r.mode = "rail"; r.invul = 1.6; r.assist = 2.4; r.u = r.back; r.drop = false; r.jumpT = 9; r.edgeT = 9; r.plan = null; clearTricks(r);
     at(w, R.pieces[q.p], q.s, O); r.x = O.x; r.y = O.y; r.H = r.base = O.H; r.side = O.side; r.landT = 0; r.mag = false;
     emit(w, "spawn", r);
   }
 
   /* ---------------- scripted rides: slingshot, cannon, balloon, comet ---------------- */
   function ride(r, k, it) { r.sc = { k: k, t: 0, it: it, x: r.x, y: r.y, v: r.v }; r.mode = "ride"; clearTricks(r); r.u = Math.max(r.u, it.u); }
-  function toRail(w, r, p, s, v) { const P = w.L.rails[r.id].pieces[p]; r.mode = "rail"; r.p = p; r.s = s; r.v = v; r.u = P.u0 + s; at(w, P, s, O); r.x = O.x; r.y = O.y; r.H = r.base = O.H; r.side = O.side; r.sc = null; r.landT = 0; r.squash = 0.8; r.invul = Math.max(r.invul, 0.3); r.hopH = 0; }
+  function toRail(w, r, p, s, v) { const P = w.L.rails[r.id].pieces[p]; r.mode = "rail"; r.p = p; r.s = s; r.v = v; r.u = P.u0 + s; at(w, P, s, O); r.x = O.x; r.y = O.y; r.H = r.base = O.H; r.side = O.side; r.sc = null; r.landT = 0; r.squash = 0.8; r.invul = Math.max(r.invul, 0.3); }
   function stepRide(w, r) {
     const q = r.sc, it = q.it, P = w.L.rails[r.id].pieces[it.p]; q.t += DT; const t = q.t, x0 = r.x, y0 = r.y;
     if (q.k === "sling") {
@@ -1403,6 +1439,7 @@ var SIM = (function () {
     }
     return false;
   }
+  function inWind(o, x, y) { const c = Math.cos(o.a), s = Math.sin(o.a), dx = x - o.x, dy = y - o.y; return Math.abs(dx * c - dy * s) < o.hl && Math.abs(-dx * s - dy * c) < o.hh; }
   function checkItems(w, r) {
     const list = w.items[r.id]; if (!list.length || r.mode === "dead") return;
     /* the body: two circles, turning about its middle */
@@ -1411,7 +1448,8 @@ var SIM = (function () {
     let mag = false, slip = false, wind = null;
     for (const o of list) {
       if (o.k === "magnet" || o.k === "slip") {
-        if ((onRail || r.mode === "hop") && o.p === r.p && r.s > o.s && r.s < o.s + o.len) { if (o.k === "magnet") mag = true; else slip = true; if (!o.st.on) { o.st.on = true; use(w, r, o); } }
+        /* only while touching the rail */
+        if (onRail && o.p === r.p && r.s > o.s && r.s < o.s + o.len) { if (o.k === "magnet") mag = true; else slip = true; if (!o.st.on) { o.st.on = true; use(w, r, o); } }
         continue;
       }
       if (Math.abs(o.x - r.x) > 720 || Math.abs(o.y - r.y) > 720) continue;
@@ -1434,18 +1472,18 @@ var SIM = (function () {
       if (riding) continue;
       switch (o.k) {
         case "hoop": if (!o.st.on && r.mode === "air" && Math.hypot(cx - o.x, cy - o.y) < o.R) { o.st.on = true; warp(w, r, o); return; } break;
-        case "wind": { if (r.mode !== "air" || o.st.off) break; const c = Math.cos(o.a), s = Math.sin(o.a), dx = cx - o.x, dy = cy - o.y; if (Math.abs(dx * c - dy * s) < o.hl && Math.abs(-dx * s - dy * c) < o.hh) { wind = o; if (!o.st.on) { o.st.on = true; use(w, r, o); } } break; }
+        case "wind": { if (r.mode !== "air" || o.st.off) break; if (inWind(o, cx, cy)) { wind = o; if (!o.st.on) { o.st.on = true; use(w, r, o); } } break; }
         case "cloud": if (!o.st.on && r.mode === "air" && r.vy > 60 && Math.abs(cx - o.x) < o.R * 1.25 && Math.abs(cy - o.y) < o.R * 0.75) { o.st.on = true; o.st.t = w.t; r.vy = -clamp(300 + r.vy * 0.35, 340, 520); r.vx *= 1.04; use(w, r, o); r.fresh = true; plan(w, r); } break;
         case "star": if (!o.st.on && Math.hypot(cx - o.x, cy - o.y) < o.R) { o.st.on = true; r.star = true; use(w, r, o); } break;
         default: {
           if (!o.rail) break; const q = local(o, cx, cy), t = Math.abs(q.t), n = q.n;
           if (o.k === "bolt") { if (t < 62 && n < 66 && n > -20 && w.t - o.t0 > 0.6 && r.mode !== "air") { o.t0 = w.t; r.v = clamp(Math.max(r.v + 190, C.CAP * 1.28), 0, C.VMAX); use(w, r, o); } break; }
           if (o.st.on && !(o.k === "storm" || o.k === "gring")) { if (w.t - o.st.t < 3 || o.k === "bubble" || o.k === "balloon" || o.k === "comet") break; }
-          if (o.k === "storm") { if (!o.st.on && t < 80 && n < 250 && n > -30) { o.st.on = true; o.st.t = w.t; use(w, r, o); gain(r, 22); } }
+          if (o.k === "storm") { if (!o.st.on && t < 80 && n < 250 && n > -30) { o.st.on = true; o.st.t = w.t; use(w, r, o); } }
           else if (o.k === "gring") { if (!o.st.on && t < 40 && n < 170 && n > -60) { o.st.on = true; o.st.t = w.t; r.lowG = 3; use(w, r, o); } }
           else if (o.k === "bubble") { if (t < 46 && n < 130 && n > -20) { o.st.on = true; o.st.t = w.t; r.shield = true; use(w, r, o); } }
-          else if (o.k === "spring") { if (onRail && t < 40) { o.st.on = true; o.st.t = w.t; air0(r); r.vx = r.v * Math.cos(r.H); r.vy = -r.v * Math.sin(r.H) - 760; r.fresh = false; r.y -= 4; use(w, r, o); fly(w, r, r.p, r.s); return; } }
-          else if (o.k === "sling") { if (onRail && t < 30) { o.st.on = true; o.st.t = w.t; use(w, r, o); ride(r, "sling", o); return; } }
+          else if (o.k === "spring") { if (onRail && r.p === o.p && Math.abs(r.s - o.s) < 40) { o.st.on = true; o.st.t = w.t; air0(r); r.vx = r.v * Math.cos(r.H); r.vy = -r.v * Math.sin(r.H) - 760; r.fresh = false; r.y -= 4; use(w, r, o); fly(w, r, r.p, r.s); return; } }
+          else if (o.k === "sling") { if (onRail && r.p === o.p && Math.abs(r.s - o.s) < 30) { o.st.on = true; o.st.t = w.t; use(w, r, o); ride(r, "sling", o); return; } }
           else if (o.k === "cannon") { if (t < 36 && n < 110 && n > -20) { o.st.on = true; o.st.t = w.t; use(w, r, o); ride(r, "cannon", o); return; } }
           else if (o.k === "balloon") { if (t < 40 && n < 170 && n > -20) { o.st.on = true; o.st.t = w.t; use(w, r, o); ride(r, "balloon", o); return; } }
           else if (o.k === "comet") { if (r.mode !== "air" && t < 44 && n < 130 && n > -20) { o.st.on = true; o.st.t = w.t; use(w, r, o); ride(r, "comet", o); return; } }
@@ -1456,7 +1494,8 @@ var SIM = (function () {
     if (slip && onRail) { r.slipT += DT; if (r.v < C.CAP * 1.6) r.v += (160 + 420 * Math.min(1, r.slipT)) * DT; } else r.slipT = 0;
     if (r.wind && !wind) { r.wind.st.off = true; r.wind = null; if (r.mode === "air") { r.fresh = true; plan(w, r); } } else r.wind = wind;
   }
-  function use(w, r, o) { gain(r, 8); o.st.n = (o.st.n || 0) + 1; emit(w, "use", r, { h: o.k, col: HAZ[o.k].col, x: r.x, y: r.y }); }
+  /* every friendly thing is worth the same: C.HAZ_PTS of lightning */
+  function use(w, r, o) { gain(r, C.HAZ_PTS); o.st.n = (o.st.n || 0) + 1; emit(w, "use", r, { h: o.k, col: HAZ[o.k].col, x: r.x, y: r.y, pts: C.HAZ_PTS }); }
   function warp(w, r, o) {
     const sp = Math.max(Math.hypot(r.vx, r.vy), C.CAP * 0.9); use(w, r, o); emit(w, "warp", r, { x: o.x, y: o.y, x2: o.hx, y2: o.hy });
     r.x = o.hx; r.y = o.hy; r.vx = sp * Math.cos(o.ha); r.vy = -sp * Math.sin(o.ha); r.u = Math.max(r.u, o.u2); r.airT = Math.max(r.airT, 0.2);
@@ -1482,28 +1521,181 @@ var SIM = (function () {
     if (r.mode === "rail") {
       let f = a.pace; if (a.band) { const g = w.racers[0].prog - r.prog; f = clamp(f + clamp(g * 0.9, -a.band, a.band), 0.3, 1); }
       inp.acc = f >= 0.999 || r.v < f * cap * 0.97; a.plan = null;
+      /* the gap at the end of this piece: reach the lip at a speed that clears it (and jump there if that is what does) */
+      const gp = springPlan(w, r) || gapPlan(w, r); if (gp) { inp.acc = gp.acc; inp.jump = gp.jump; }
+      let jumpFor = null;
       for (const o of w.items[r.id]) {
         if (!o.obs || o.u === undefined || o.st.gone || o.u < r.u - 10 || o.u > r.u + 900) continue;
         if (a.dec[o.id] === undefined || a.dec[o.id].f !== r.falls) a.dec[o.id] = { ok: w.rnd() < a.dodge, j: w.rnd(), f: r.falls };
         const q = a.dec[o.id], d = o.u - r.u - (o.k === "saw" ? -obsPos(w, o)[0] : 0), T = d / Math.max(200, r.v), lead = 0.43 + (q.j - 0.5) * 0.12;
-        if (o.avoid === "jump") { if (q.ok && T < lead && T > 0.1) inp.jump = true; }
+        if (o.avoid === "jump") { if (q.ok && T < lead && T > 0.06) jumpFor = o; }
         else if (o.avoid === "low") { if (!q.ok && T < lead && T > 0.3) { inp.jump = true; q.ok = true; } }
         else if (o.k === "crush" && q.ok) inp.acc = true;
         break;
       }
-      if (inp.jump) { const c = clear(w, r); if (!c) inp.jump = a.pace < 0; }
-      /* a trick hop on an easy stretch */
-      if (!inp.jump && a.hop && r.ab < 100 && r.lit <= 0 && r.landT > a.hop && clear(w, r) && calm(w, r)) inp.jump = true;
-    } else if (r.mode === "air" || r.mode === "hop") {
+      /* look before leaping: this very jump, forecast, has to clear the obstacle all the way and come down past it */
+      if (jumpFor && leap(w, r, jumpFor.u + 30, C.SLOPPY * 0.9, jumpFor)) inp.jump = true;
+      if (inp.jump && !clear(w, r)) inp.jump = false;
+      /* a trick hop on an easy stretch, only if the forecast says it comes down cleanly, close by, on this piece */
+      if (!inp.jump && !gp && a.hop && r.ab < 100 && r.lit <= 0 && r.landT > a.hop && w.t > a.look && clear(w, r) && calm(w, r)) {
+        a.look = w.t + 0.25; const f = leap(w, r, r.u + 60, C.CLEAN * 0.75, null); if (f && f.p === r.p && f.u - r.u < r.v * 1.4) inp.jump = true;
+      }
+    } else if (r.mode === "air") {
+      const left = r.plan ? r.plan.T - r.planT : 0, th = r.plan ? lean(r, r.plan, left) : 0;
       if (!a.plan) {
-        const T = r.mode === "air" ? (r.plan ? r.plan.T - r.planT : 0) : 2 * Math.max(0, r.hopV) / C.GRAV; let n = 0, st = 0;
+        /* tricks in the time up, less the time a lean for the landing will take */
+        const T = left - leanTime(th); let n = 0, st = 0;
         if (w.rnd() < a.trick) { n = Math.floor((T - 0.22) / 0.66); st = Math.floor((T - n * 0.66) / 0.3); n = Math.min(n, a.maxF || 4); if (w.rnd() < a.risk * 0.12) n++; st = Math.min(st, 2); }
-        a.plan = { n: Math.max(0, n), st: Math.max(0, st), t: 0 };
+        a.plan = { n: Math.max(0, n), st: Math.max(0, st), t: 0, lean: false };
       }
       const q = a.plan; q.t += DT;
-      const want = q.n > 0 && r.rot > -TAU * q.n + 0.85 && q.t > 0.06; inp.accP = want && !inp.acc; inp.acc = want;
+      let want = q.n > 0 && r.rot > -TAU * q.n + 0.85 && q.t > 0.06;
+      /* the landing: flipping is the only way to turn, so to meet a rail the body is not lined up with, hold the flip
+         over the last moments, just long enough to turn by the difference, and through the touch-down. Leaning forward
+         late still helps; going nearly all the way round for a rail tipped back only if there is time for all of it */
+      if (!want && !q.lean && th > 0 && Math.abs(r.rotV) < 3) { const need = leanTime(th); if (left <= need + 0.02 && (th < Math.PI || left >= need - 0.04)) q.lean = true; }
+      if (q.lean) want = true;
+      inp.accP = want && !inp.acc; inp.acc = want;
       if (q.st > 0 && !want && q.t > 0.2 && r.poseT > 0.22) { inp.jump = true; q.st--; r.poseT = 0; } else if (q.st > 0 && r.poseI < 0 && q.t > 0.2) { inp.jump = true; q.st--; }
     } else { inp.acc = false; a.plan = null; }
+  }
+  /* the forecast of a jump taken now (the push jump() would give, from here): null if it would not come down past u, or
+     would come down further than `off` from lined up, or (o given) would touch obstacle o on the way */
+  const LF = { id: 0, fp: 0, fs: 0, fu: 0, fx: 0, fy: 0, airT: 0 };
+  function leap(w, r, u, off, o) {
+    const P = w.L.rails[r.id].pieces[r.p], i = Math.min(P.n - 1, Math.round(r.s / P.step)), v = jumpV(w, r, P, i), vx = v.x, vy = v.y;
+    LF.id = r.id; LF.fp = r.p; LF.fs = r.s; LF.fu = r.u; LF.fx = r.x; LF.fy = r.y; LF.airT = 0;
+    const f = forecast(w, LF, r.x, r.y, vx, vy, grav(r), floorAt(w, r.id, r.p, r.s, r.x, r.y), r.H, false, r.v);
+    if (!f || f.u <= u || f.off >= off) return null;
+    return !o || passes(w, r, o, vx, vy, f.T) ? f : null;
+  }
+  /* the body (as checkItems sees it, no flip) along that parabola for T s, clear of obstacle o as it moves */
+  function passes(w, r, o, vx, vy, T, x0, y0, H0, dt) {
+    const g = grav(r), t0 = w.t, X0 = x0 === undefined ? r.x : x0, Y0 = x0 === undefined ? r.y : y0, B0 = x0 === undefined ? r.H : H0, d = dt || 0; let ok = true;
+    for (let t = DT; t < T + DT && ok; t += 2 * DT) {
+      const x = X0 + vx * t, y = Y0 + vy * t + g * t * t / 2, b = B0 + wrap(-B0) * (C.AUTOLEVEL > 0 ? 1 - Math.exp(-C.AUTOLEVEL * t) : 0);
+      const ux = -Math.sin(b), uy = -Math.cos(b), cx = x + ux * 28, cy = y + uy * 28;
+      w.t = t0 + d + t; if (hitObs(w, o, cx - ux * 13, cy - uy * 13, 10) || hitObs(w, o, cx + ux * 12, cy + uy * 12, 10)) ok = false;
+    }
+    w.t = t0; return ok;
+  }
+  /* how far (rad, forwards) the body has to turn to meet the rail of landing f, `left` s from now: 0 if it lands
+     cleanly as it is. Forwards only, so meeting a rail tipped back means going nearly all the way round */
+  function lean(r, f, left) {
+    const b = r.base + wrap(-r.base) * (C.AUTOLEVEL > 0 ? 1 - Math.exp(-C.AUTOLEVEL * Math.max(0, left)) : 0), up = TAU * Math.round(r.rot / TAU);
+    const d = wrap(f.H - b - up); if (Math.abs(d) < C.CLEAN * 0.85) return 0;
+    return d < 0 ? -d : TAU - d;
+  }
+  /* how long a flip held from still takes to turn by th */
+  function leanTime(th) { const a = 90, t1 = C.FLIP / a, q1 = C.FLIP * t1 / 2; return th <= 0 ? 0 : th <= q1 ? Math.sqrt(2 * th / a) : t1 + (th - q1) / C.FLIP; }
+
+  /* ---- the rivals' eye for gaps ---- */
+  /* lip speeds looked at, and for each, rolling off the end of piece p (j 0) or jumping at its lip (j 1): 2 comes down
+     cleanly, 1 sloppily, 0 falls. Fixed rails are worked out once per race (and again once a wind stream is spent); near
+     moving ones, again every 0.2 s */
+  const GV = []; for (let v = 200; v <= C.VMAX; v += 25) GV.push(v);
+  const GF = { id: 0, fp: 0, fs: 0, fu: 0, fx: 0, fy: 0, airT: 0 }, O3 = {};
+  function lipWindow(w, r, p, j) {
+    let off = 0; if (w.winds) for (const o of w.winds[r.id]) if (o.st.off) off++;
+    const R = w.L.rails[r.id], P = R.pieces[p], g = grav(r), key = r.id + ":" + p + ":" + j + ":" + g + ":" + off; let mv = false;
+    for (let i = p; i <= p + 3 && i < R.pieces.length; i++) if (R.pieces[i].mv >= 0) mv = true;
+    const C0 = mv ? (r.ai.gw || (r.ai.gw = {})) : (w.L.gapW || (w.L.gapW = {})), c = C0[key];
+    if (c && (!mv || w.t - c.t < 0.2)) return c.W;
+    at(w, P, P.len, O3); const x = O3.x, y = O3.y, H = O3.H, sg = O3.side < 0 ? -1 : 1, J = j ? push(P, P.n - 1) : 0, m = carried(w, P, P.len), mx = m.x, my = m.y, fl = floorAt(w, r.id, p, P.len, x, y);
+    GF.id = r.id; GF.fp = p; GF.fs = P.len; GF.fu = P.u1; GF.fx = x; GF.fy = y; GF.airT = 0;
+    const W = new Uint8Array(GV.length);
+    for (let k = 0; k < GV.length; k += mv ? 2 : 1) {
+      const v = GV[k], f = forecast(w, GF, x, y, v * Math.cos(H) - Math.sin(H) * sg * J + mx, -v * Math.sin(H) - Math.cos(H) * sg * J + my, g, fl, H, false, v);
+      W[k] = !f ? 0 : f.off < C.CLEAN * 0.9 ? 2 : f.off < C.SLOPPY * 0.9 ? 1 : 0;
+      if (mv && k + 1 < GV.length) W[k + 1] = W[k];
+    }
+    C0[key] = { W: W, t: w.t };
+    return W;
+  }
+  /* within reach of the lip: the speed to arrive with, and whether to jump there. Cleanly beats sloppily, rolling off
+     beats jumping, faster beats slower; a speed only counts if it can still be reached (all on or all off from here) */
+  function gapPlan(w, r) {
+    const R = w.L.rails[r.id], P = R.pieces[r.p], a = r.ai;
+    if (r.p >= R.pieces.length - 1 || P.len - r.s > Math.max(400, r.v * 2.2)) return null;
+    let b = lipPick(w, r);
+    /* out of reach on this section's (handicapped) engine: full engine until the lip. Only the push along the rail; the
+       flight that follows is the same as anyone's */
+    if (!b && a && !(a.lift > w.t) && paceOf(w, r) < 1) { a.lift = w.t + 1; b = lipPick(w, r); if (!b) a.lift = 0; }
+    if (b && a && a.lift > w.t) a.lift = w.t + 0.3;
+    if (!b) {
+      /* no lip speed in reach: a jump from here, if the forecast has it come down cleanly past the gap */
+      if (a && w.t > a.look && r.jumpT > 0.3 && clear(w, r)) { a.look = w.t + 0.05; if (leap(w, r, P.u1 + 10, C.CLEAN * 0.9, null)) return { acc: true, jump: true }; }
+      /* or go flat out and take whatever the lip gives at that speed, a jump if that lands */
+      const k = clamp(Math.round((rideTo(w, r, true) - GV[0]) / 25), 0, GV.length - 1), j = lipWindow(w, r, r.p, 1)[k] > lipWindow(w, r, r.p, 0)[k] ? 1 : 0;
+      return { acc: true, jump: j === 1 && r.s + r.v * DT >= P.len - 1 };
+    }
+    return { acc: b.vC < b.t, jump: b.j === 1 && r.s + r.v * DT >= P.len - 1 };
+  }
+  function lipPick(w, r) {
+    const vA = rideTo(w, r, true), vC = r.assist > 0 ? vA : rideTo(w, r, false); let best = null, blind = null;
+    for (let q = 2; q >= 1 && !best; q--) for (let j = 0; j < 2 && !best; j++) {
+      const W = lipWindow(w, r, r.p, j);
+      for (let k = 0; k < GV.length;) {
+        if (W[k] < q) { k++; continue; }
+        let e = k; while (e + 1 < GV.length && W[e + 1] >= q) e++;
+        const lo = e - k >= 2 ? GV[k + 1] : (GV[k] + GV[e]) / 2, hi = e - k >= 2 ? GV[e - 1] : lo;
+        if (hi >= vC - 15 && lo <= vA + 15) {
+          const t = clamp(vA, lo, hi), u = clamp(vC, lo, hi);
+          /* and not down onto an obstacle: the speed it would take, or else the slowest in this window */
+          if (!blind || t > blind.t) blind = { t: t, j: j, vC: vC };
+          if (lipClear(w, r, j, t)) { if (!best || t > best.t) best = { t: t, j: j, vC: vC }; }
+          else if (u < t && lipClear(w, r, j, u) && (!best || u > best.t)) best = { t: u, j: j, vC: vC };
+        }
+        k = e + 1;
+      }
+    }
+    return best || blind;
+  }
+  /* the flight from this piece's lip at speed v (jumping there if j): clear of every obstacle near where it comes down,
+     including one just past the touch-down that there would be no time to see to */
+  function lipClear(w, r, j, v) {
+    const c = r.ai.lc || (r.ai.lc = {}), key = r.p + ":" + j + ":" + Math.round(v / 25), h = c[key];
+    if (h && w.t - h.t < 0.15) return h.ok;
+    const R = w.L.rails[r.id], P = R.pieces[r.p]; at(w, P, P.len, O3);
+    const x = O3.x, y = O3.y, H = O3.H, sg = O3.side < 0 ? -1 : 1, J = j ? push(P, P.n - 1) : 0, m = carried(w, P, P.len), vx = v * Math.cos(H) - Math.sin(H) * sg * J + m.x, vy = -v * Math.sin(H) - Math.cos(H) * sg * J + m.y;
+    GF.id = r.id; GF.fp = r.p; GF.fs = P.len; GF.fu = P.u1; GF.fx = x; GF.fy = y; GF.airT = 0;
+    const f = forecast(w, GF, x, y, vx, vy, grav(r), floorAt(w, r.id, r.p, P.len, x, y), H, false, v), dt = (P.len - r.s) / Math.max(200, (r.v + v) / 2);
+    let ok = true;
+    if (f) for (const o of w.items[r.id]) {
+      if (!o.obs || o.st.gone || o.u === undefined || o.u < P.u1 - 40 || o.u > f.u + Math.max(90, v * 0.3)) continue;
+      if (o.u > f.u - 40 || !passes(w, r, o, vx, vy, f.T, x, y, H, dt)) { ok = false; break; }
+    }
+    c[key] = { ok: ok, t: w.t };
+    return ok;
+  }
+  /* the speed at the lip, holding on (acc) or letting go from here: railForces along the rest of the piece */
+  function rideTo(w, r, acc, to) {
+    const P = w.L.rails[r.id].pieces[r.p], end = to === undefined ? P.len : to, pc = paceOf(w, r), lit = r.lit > 0, cap = C.CAP * pc * (lit ? 1.5 : 1), h = 3 * DT; let v = r.v, s = r.s;
+    for (let k = 0; k < 400 && s < end; k++) {
+      const i = Math.min(P.n - 1, Math.round(s / P.step)); let a = -C.SLOPE * pc * Math.sin(P.H[i]) * (r.assist > 0 ? 0.35 : 1);
+      if (acc) { const q = v / cap; if (q < 1) a += C.ACC * pc * (lit ? 2.4 : 1) * (1 - q * q * q); } else a -= C.COAST + v * 0.035;
+      if (v > cap) a -= (v - cap) * 0.4;
+      v = clamp(v + a * h, acc ? 190 : 100, C.VMAX); s += v * h;
+    }
+    return v;
+  }
+  /* a spring pad ahead on this piece: reach it at a speed its launch comes down from (forecast), else hop over it */
+  function springPlan(w, r) {
+    let o = null;
+    for (const q of w.items[r.id]) if (q.k === "spring" && q.p === r.p && !q.st.gone && q.s > r.s + 10 && q.s - r.s < Math.max(300, r.v * 1.6)) { o = q; break; }
+    if (!o) return null;
+    if (springOK(w, r, o, rideTo(w, r, true, o.s))) return { acc: true, jump: false };
+    if (springOK(w, r, o, rideTo(w, r, false, o.s))) return { acc: false, jump: false };
+    const near = (o.s - r.s) / Math.max(200, r.v) < 0.3;
+    return { acc: true, jump: near && clear(w, r) && !!leap(w, r, w.L.rails[r.id].pieces[r.p].u0 + o.s + 50, C.CLEAN * 0.9, null) };
+  }
+  function springOK(w, r, o, v) {
+    const c = r.ai.sp || (r.ai.sp = {}), key = o.id + ":" + Math.round(v / 25) + ":" + grav(r);
+    if (c[key] !== undefined) return c[key];
+    const P = w.L.rails[r.id].pieces[o.p]; at(w, P, o.s, O3);
+    GF.id = r.id; GF.fp = o.p; GF.fs = o.s; GF.fu = P.u0 + o.s; GF.fx = O3.x; GF.fy = O3.y - 4; GF.airT = 0;
+    const f = forecast(w, GF, O3.x, O3.y - 4, v * Math.cos(O3.H), -v * Math.sin(O3.H) - 760, grav(r), floorAt(w, r.id, o.p, o.s, O3.x, O3.y), O3.H, false, v);
+    return (c[key] = !!f && f.off < C.SLOPPY * 0.9);
   }
   /* nothing overhead to jump into */
   function clear(w, r) { for (const o of w.items[r.id]) if (o.obs && o.avoid === "low" && !o.st.gone && o.u !== undefined && o.u > r.u - 60 && o.u < r.u + r.v * 0.95) return false; return true; }
@@ -1542,12 +1734,11 @@ var SIM = (function () {
       if (r.mode === "dead") { r.deadT += DT; if (r.deadT >= C.RESPAWN) respawn(w, r); continue; }
       if (r.done) { r.lit = 0; I.acc = false; }
       if (r.mode === "rail") stepRail(w, r, I);
-      else if (r.mode === "hop") stepHop(w, r, I);
       else if (r.mode === "air") stepAir(w, r, I);
       else stepRide(w, r);
       checkItems(w, r);
       if (!r.done && r.u >= w.L.rails[r.id].finish && r.mode !== "dead") { r.done = w.t; w.finished++; emit(w, "finish", r, { n: w.finished }); }
-      if (r.done && (r.mode === "rail" || r.mode === "hop")) r.v = Math.max(60, r.v * (1 - 0.9 * DT));
+      if (r.done && r.mode === "rail") r.v = Math.max(60, r.v * (1 - 0.9 * DT));
       I.jump = I.accP = I.boost = false;
     }
     rank(w);
@@ -2376,7 +2567,7 @@ var RENDER = (function () {
     for (let i = 0; i < NE; i++) if (v.pend[i]) { v.ev[i] = t; v.fresh[i] = 1; v.pend[i] = 0; } else v.fresh[i] = 0;
     const F = v.fresh, first = v.key < 0, snap = first || F[E_SPAWN] === 1;
     if (snap || F[E_WARP]) { v.hy = v.hv = v.sy = v.sv = v.dkv = v.ha = v.hav = v.hl = v.hlv = v.lb = v.lr = 0; vV.fill(0); if (snap) { v.dk = 0; v.lastUp = 0; } }
-    const pre = w.t === 0, ride = r.mode === "ride", air = r.mode === "air" || r.mode === "hop", modeChange = !snap && r.mode !== v.mode;
+    const pre = w.t === 0, ride = r.mode === "ride", air = r.mode === "air", modeChange = !snap && r.mode !== v.mode;
     /* what changed since the last frame */
     if (v.wasPre && !pre) v.goT = t;
     v.wasPre = pre;
@@ -2391,8 +2582,8 @@ var RENDER = (function () {
     v.lit = lit;
     v.railT = r.mode === "rail" && !modeChange ? v.railT + dt : 0;
     /* upward speed (normalised) and the time left in the air */
-    const up = r.mode === "hop" ? r.hopV / A.up : r.mode === "air" || (ride && (r.sc.k === "balloon" || r.sc.shot)) ? -r.vy / A.up : 0, upc = clamp(up, -1, 1);
-    const left = r.mode === "air" ? (r.plan ? r.plan.T - r.planT : 1) : r.mode === "hop" ? (r.hopV < 0 ? -r.hopH / r.hopV : 1) : 1;
+    const up = r.mode === "air" || (ride && (r.sc.k === "balloon" || r.sc.shot)) ? -r.vy / A.up : 0, upc = clamp(up, -1, 1);
+    const left = r.mode === "air" && r.plan ? r.plan.T - r.planT : 1;
     /* which state, first match wins */
     const fw = smooth((Math.abs(r.rotV) - A.flip.from) / (A.flip.to - A.flip.from)), T = A.trick;
     let k = K_AIR, sub = 0;
@@ -2686,8 +2877,8 @@ var RENDER = (function () {
       case "jump": burst(e.x, e.y, me ? 8 : 4, RAIL[e.r], 150, { life: 0.35, sz: 9 }); break;
       case "launch": burst(e.x, e.y, me ? 10 : 4, RAIL[e.r], 200, { vx: e.v * 0.3, life: 0.4, sz: 9 }); break;
       case "land": burst(e.x, e.y, me ? 12 : 6, e.clean ? RAIL[e.r] : ["#FFFFFF"], 220 + 160 * Math.min(1, e.t), { vy: -120, life: 0.45, sz: 11 }); if (e.t > 0.5) ring(e.x, e.y, RAIL[e.r][1], 60 + 40 * Math.min(1, e.t)); if (me) { shake(Math.min(7, 2 + e.t * 4)); if (!e.clean) pop("Sloppy", "#D5DEEE", false); } break;
-      case "trick": if (me) pop(e.name, "#FFE11A", true, "+" + e.pts); burst(e.x, e.y - 26, me ? 16 : 8, [BODY[e.r], "#FFFFFF"], 300, { life: 0.5 }); break;
-      case "use": burst(e.x, e.y - 24, me ? 20 : 12, [e.col, "#FFFFFF", e.col], 340, { life: 0.55 }); ring(e.x, e.y - 24, e.col, 110); if (me) pop("+8", e.col, false); break;
+      case "trick": if (me) pop(e.name, "#FFE11A", true, e.n > 1 ? "+" + e.each + " × " + e.n : "+" + e.pts); burst(e.x, e.y - 26, me ? 16 : 8, [BODY[e.r], "#FFFFFF"], 300, { life: 0.5 }); break;
+      case "use": burst(e.x, e.y - 24, me ? 20 : 12, [e.col, "#FFFFFF", e.col], 340, { life: 0.55 }); ring(e.x, e.y - 24, e.col, 110); if (me) pop("+" + e.pts, e.col, false); break;
       case "warp": ring(e.x2, e.y2, HAZ.hoop.col, 150); ring(e.x, e.y, HAZ.hoop.col, 150); burst(e.x2, e.y2, 18, HAZ.hoop.col, 360); V[e.r].trail.length = 0; break;
       case "fire": case "pop": burst(e.x, e.y - 24, 24, [e.col, "#FFFFFF"], 420, { life: 0.5 }); ring(e.x, e.y - 24, e.col, 120); if (me) shake(5); break;
       case "break": breakUp(r, e); if (me) { shake(13); } break;
@@ -2702,7 +2893,7 @@ var RENDER = (function () {
 
   /* ---------------- the camera ---------------- */
   function moveCam(dt) {
-    const r = w.racers[0], v = V[0], tall = H > W * 1.05, dead = r.mode === "dead", air = r.mode === "air" || r.mode === "hop" || r.mode === "ride";
+    const r = w.racers[0], v = V[0], tall = H > W * 1.05, dead = r.mode === "dead", air = r.mode === "air" || r.mode === "ride";
     const vx = air ? r.vx : r.v * Math.cos(r.H), vy = air ? r.vy : -r.v * Math.sin(r.H), sp = dead ? 300 : Math.hypot(vx, vy);
     let want = tall ? 920 + 270 * clamp((sp - 500) / 700, 0, 1) : 1330 + 420 * clamp((sp - 500) / 700, 0, 1);
     const high = r.mode === "air" ? clamp((r.floor - 160 - r.y) / 900, 0, 1) : 0; want *= 1 + 0.16 * high + (r.lit > 0 ? 0.07 : 0);
@@ -2987,7 +3178,7 @@ var RENDER = (function () {
       acts.push({ t: "replay", solid: n >= N, fn: function () { startRace(n); } });
       acts.push({ t: "home", hold: true, fn: function () { if (n < N) { S.sel = n + 1; saveState(); } goHome(); } });
       showCard({ arm: CARD_ARM_AUTO, eyebrow: "level " + pad2(n) + " &nbsp;·&nbsp; " + LEVELS[n - 1].name, title: PLACE[me.place] + " place", stars: s,
-        stats: [[me.done.toFixed(1) + "s", "time"], [me.best.name || "—", "best trick"]], acts: acts });
+        stats: [[me.done.toFixed(1) + "s", "time"], [me.best.name || "—", me.best.pts ? "best trick · +" + me.best.pts : "best trick"]], acts: acts });
     }, 1900);
   }
 
